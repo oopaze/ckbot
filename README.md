@@ -89,7 +89,8 @@ ckbot comentarios dono/repo 42                        # para o motor: comentári
 3. Peça em português: "usa o opus na spec com effort max", "sobe o effort da execução", "pausa", "pula o mock". Modelo ou effort fora da lista é
    recusado com a lista dos que existem.
 4. Tirar a label pausa; recolocar retoma.
-5. Em PR, a label `ckbot:review` roda o review e passa cada achado pelo `refutar-achados`.
+5. Em PR, a label `ckbot:review` roda o review numa sessão nova, que só comenta os achados na PR.
+   Na validação, o ckbot da issue passa cada achado pelo `refutar-achados` e corrige o que não for refutável.
 
 ## Testes
 

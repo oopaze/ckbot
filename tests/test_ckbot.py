@@ -388,14 +388,15 @@ class BotTest(unittest.TestCase):
         self.assertIn("limite", gh.posted[-1])
         self.assertTrue(bot.store.issue(REPO, 7)["aguardando"])
 
-    def test_review_por_label_passa_pelo_refutar(self):
+    def test_review_por_label_so_comenta(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
         engine = FakeEngine(["2 corrigidos, 1 refutado."])
         self.bot(gh, engine).tick()
         prompt = engine.prompts[0][0]
         self.assertIn("revisar-pr", prompt)
-        self.assertIn("refutar-achados", prompt)
+        self.assertIn("Só comente", prompt)  # o review não refuta nem corrige
+        self.assertNotIn("refutar-achados", prompt)
         self.assertIn("ckbot:review", gh.removed)
 
     def test_dev_pede_review_e_revisor_nao(self):
@@ -403,7 +404,7 @@ class BotTest(unittest.TestCase):
         engine = FakeEngine(["ok"])
         self.bot(FakeGitHub(issues=[pr], events=[labeled("bia", "ckbot:review")]), engine).tick()
         self.assertEqual(len(engine.prompts), 1)
-        self.assertIn("Não faça merge", engine.prompts[0][0])
+        self.assertIn("merge", engine.prompts[0][0])
         gh = FakeGitHub(issues=[pr], events=[labeled("caio", "ckbot:review")])
         self.bot(gh, engine).tick()
         self.assertEqual(len(engine.prompts), 1)
@@ -473,6 +474,7 @@ class BotTest(unittest.TestCase):
         prompt = engine.prompts[0][0]
         self.assertIn("2 corrigidos, 1 refutado.", prompt)
         self.assertIn("o destaque é o REVIEW", prompt)
+        self.assertIn("refutar-achados", prompt)  # quem refuta e corrige é a sessão da issue
 
     def test_proxima_tag(self):
         from ckbot.runner import next_tag

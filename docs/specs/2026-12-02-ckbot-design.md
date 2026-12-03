@@ -103,7 +103,7 @@ Bug pula mock e vai de triagem para `dev-triagem-de-bug`; padrão conhecido usa
 | Label | Quem pode | Efeito |
 |---|---|---|
 | `ckbot` | dono | Liga o bot na issue. Tirar pausa; recolocar retoma de onde parou |
-| `ckbot:review` | dono ou dev | Na PR (ou na issue com PR ligada): roda `revisar-pr`, posta os achados com severidade e, em seguida, passa cada um pelo `refutar-achados` (corrige o real, refuta o resto com evidência) |
+| `ckbot:review` | dono ou dev | Na PR: roda `revisar-pr` numa sessão nova, que só comenta os achados com severidade. Quem passa cada um pelo `refutar-achados` e corrige o real é o ckbot da issue, na validação |
 | `ckbot:*` de fase | só o bot | Estado da issue |
 
 O GitHub não deixa restringir quem coloca label, então a trava é do bot: ele confere no

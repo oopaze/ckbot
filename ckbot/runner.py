@@ -24,7 +24,7 @@ DOING = {
     "spec": "escrevendo a spec",
     "plano": "escrevendo o plano",
     "execucao": "implementando o plano",
-    "validacao": "validando: o review da PR primeiro, depois testes e prints",
+    "validacao": "atacando os achados do review (refutar e corrigir) e validando",
 }
 
 
@@ -251,10 +251,11 @@ class Bot:
         label = config.repo(self.data, repo).get("review_label", "ckbot:review")
         return any(i["number"] == pr for i in self.gh.labeled(repo, label))
 
-    def last_review(self, repo: str, pr: int) -> tuple[int, str] | None:
+    def last_review(self, repo: str, pr: int) -> tuple[int, str, str] | None:
         """Último relatório de review do ckbot na PR."""
         found = [c["body"] for c in self.gh.comments(repo, pr) if "**ckbot** · review ·" in (c["body"] or "")]
-        return (pr, found[-1].replace(BOT_MARK, "").strip()) if found else None
+        refute = config.harness(self.data, repo, "refutar")
+        return (pr, found[-1].replace(BOT_MARK, "").strip(), refute) if found else None
 
     def request_review(self, repo: str, number: int, issue: dict) -> None:
         """PR nova da issue: coloca a label de review uma vez (o review roda na volta seguinte)."""
@@ -369,18 +370,17 @@ class Bot:
         log.info("%s#%s: review com %s", repo, number, name)
         self.store.log(repo, number, "review_inicio", None, {"modelo": name})  # o `ckbot status` vê rodando
         issue_number = self.store.issue_for_pr(repo, number)  # a issue de onde a PR saiu, se foi o ckbot
-        self.gh.comment(repo, number, f"**ckbot** · revisando a PR com `{name}` numa sessão nova: reviso e passo "
-                        "cada achado pelo refutar. Respondo aqui quando terminar.")
+        self.gh.comment(repo, number, f"**ckbot** · revisando a PR com `{name}` numa sessão nova: comento aqui "
+                        "todos os achados; quem refuta e corrige é o ckbot da issue.")
         if issue_number:
             self.gh.comment(repo, issue_number, f"**ckbot** · revisando a PR #{number} com `{name}` numa sessão "
                             "nova. O relatório sai na PR.")
         prompt = (
-            f"Você é o ckbot. Revise a PR {repo}#{number} com a skill "
-            f"`{config.harness(self.data, repo, 'review')}`. Depois passe CADA achado (os seus e os "
-            f"que já estiverem na PR, de bot ou de pessoa) pela skill "
-            f"`{config.harness(self.data, repo, 'refutar')}`: corrija só defeito real num caminho que "
-            "roda, refute o resto com evidência e responda cada thread. Não faça merge nem deploy. "
-            "Termine com o relatório de corrigidos e refutados."
+            f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
+            f"`{config.harness(self.data, repo, 'review')}` e comente na PR TODOS os achados, cada um "
+            "com severidade e arquivo:linha. Só comente: não corrija nada, não refute, não faça "
+            "commit, merge nem deploy (quem refuta e corrige é o ckbot da issue, em outra sessão). "
+            "Termine com a lista de achados por severidade."
         )
         session = None
         try:
