@@ -8,7 +8,7 @@ import re
 import threading
 import time
 
-from . import access, babysit, config, orchestrator, step, update
+from . import access, babysit, config, orchestrator, step, texts, update
 from .engines import EngineError, LimitReached
 from .github import BOT_MARK
 
@@ -29,6 +29,8 @@ ONLY_OWNER = "🤖 **ck-vigia** · Só quem tem cargo **dono** liga o ckbot. Tir
 ONLY_REVIEWERS = "🤖 **ck-vigia** · Só quem tem cargo **dono** ou **dev** pede review ao ckbot. Tirei a label `{label}`."
 ONLY_BABYSITTERS = "🤖 **ck-vigia** · Só quem tem cargo **dono** ou **dev** acompanha PR. Tirei a label `{label}`."
 LOOKING = "🤖 **ck-vigia** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
+BLOCKED = ("{who} · o babysit bateu {n} rodadas sem limpar; paro aqui até um push humano, uma resposta ou a label "
+           "ser recolocada.")
 PHASE_ORDER = list(config.PHASES)
 DOING = {
     "triagem": "entendendo a issue e decidindo o caminho",
@@ -124,6 +126,13 @@ class Bot:
         self.authors: dict[str, tuple[str, str]] = {}
         self.labels_ready: set[str] = set()  # labels do repositório já conferidas neste processo
         self.draining = False  # versão nova esperando: não começa passo novo até os atuais acabarem  # `git worktree add` no mesmo clone não pode ser simultâneo
+
+    # Idioma do perfil do repositório (texts.py)
+    def lang(self, repo: str) -> str:
+        return config.profile(self.data, repo)["idioma"]
+
+    def t(self, repo: str, template: str, **values) -> str:
+        return texts.t(self.lang(repo), template, **values)
 
     # Volta completa
     def tick(self, wait: bool = True) -> None:
@@ -260,7 +269,7 @@ class Bot:
                 text = ONLY_BABYSITTERS
             else:
                 text = ONLY_OWNER
-            self.gh.comment(repo, number, text.format(label=label))
+            self.gh.comment(repo, number, self.t(repo, text, label=label))
             self.store.log(repo, number, "label_recusada", who, {"label": label})
         return who if allowed else None  # quem colocou (verdadeiro) ou None
 
@@ -286,15 +295,16 @@ class Bot:
                 return
             issue["pedido_por"] = who
             log.info("%s#%s: ativada", repo, number)
-            self.gh.comment(repo, number, LOOKING.format(fase=issue["fase"]))
+            self.gh.comment(repo, number, self.t(repo, LOOKING, fase=issue["fase"]))
             first = issue["ultimo_comentario"] == 0 and issue["fase"] == "triagem"
             issue["ativa"] = True
             self.store.log(repo, number, "ativada")
         if issue["fase"] == "validacao" and issue.get("pr") and self.review_pending(repo, issue["pr"]):
             # a validação abre pelo review: espera ele acabar (sem ler comentários, que ficam para depois)
             if not self.store.logged(repo, number, "esperando_review", {"pr": issue["pr"]}):
-                self.gh.comment(repo, number, f"{tag('ck-vigia')} · a validação espera o review da PR #{issue['pr']} "
-                                "terminar: o resultado dele abre a mensagem do Gate 2.")
+                self.gh.comment(repo, number, self.t(
+                    repo, "{who} · a validação espera o review da PR #{pr} terminar: o resultado dele abre a "
+                    "mensagem do Gate 2.", who=tag("ck-vigia"), pr=issue["pr"]))
                 self.store.log(repo, number, "esperando_review", None, {"pr": issue["pr"]})
             self.store.save(issue)
             log.info("%s#%s: esperando o review da PR #%s para validar", repo, number, issue["pr"])
@@ -337,17 +347,21 @@ class Bot:
                     if item.get("esforco"):
                         issue["esforcos"][phase] = item["esforco"]
                 effort = f" (effort {item['esforco']})" if item.get("esforco") else ""
-                notes.append(f"Modelo de {', '.join(item['fases'])}: {item['modelo']}{effort}.")
+                notes.append(self.t(repo, "Modelo de {fases}: {modelo}{effort}.", fases=", ".join(item["fases"]),
+                                    modelo=item["modelo"], effort=effort))
             elif item["tipo"] == "esforco":
                 for phase in item["fases"]:
                     issue["esforcos"][phase] = item["esforco"]
-                notes.append(f"Effort de {', '.join(item['fases'])}: {item['esforco']}.")
+                notes.append(self.t(repo, "Effort de {fases}: {esforco}.", fases=", ".join(item["fases"]),
+                                    esforco=item["esforco"]))
             elif item["tipo"] == "pausar":
                 issue["ativa"] = False
                 self.gh.remove_label(repo, issue["number"], config.repo(self.data, repo).get("label", "ckbot"))
-                self.gh.comment(repo, issue["number"], f"{tag('ck-vigia')} · Pausado. Recoloque a label para retomar.")
+                self.gh.comment(repo, issue["number"], self.t(
+                    repo, "{who} · Pausado. Recoloque a label para retomar.", who=tag("ck-vigia")))
             elif item["tipo"] == "fechar":
-                self.gh.comment(repo, issue["number"], f"{tag('ck-vigia')} · fechando a issue, como pedido.")
+                self.gh.comment(repo, issue["number"], self.t(
+                    repo, "{who} · fechando a issue, como pedido.", who=tag("ck-vigia")))
                 self.gh.close_issue(repo, issue["number"])
                 issue["ativa"] = False  # fechada: o vigia para de olhar
                 self.store.log(repo, issue["number"], "fechada")
@@ -360,7 +374,7 @@ class Bot:
                 position = PHASE_ORDER.index(item["fase"])
                 if issue["fase"] == item["fase"] and position + 1 < len(PHASE_ORDER):
                     issue["fase"] = PHASE_ORDER[position + 1]
-                    notes.append(f"Fase {item['fase']} pulada.")
+                    notes.append(self.t(repo, "Fase {fase} pulada.", fase=item["fase"]))
         self.store.save(issue)
         self.store.log(repo, issue["number"], "instrucoes", None, {"validas": valid, "avisos": notes})
         return notes
@@ -380,12 +394,12 @@ class Bot:
         author = ((pr.get("user") or {}).get("login") or "").lower()
         if not access.can(self.data, repo, author, "babysit"):
             self.gh.remove_label(repo, number, label)
-            self.gh.comment(repo, number, ONLY_BABYSITTERS.format(label=label))
+            self.gh.comment(repo, number, self.t(repo, ONLY_BABYSITTERS, label=label))
             return
         head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
         if head_repo != repo:
             self.gh.remove_label(repo, number, label)
-            self.gh.comment(repo, number, ONLY_BABYSITTERS.format(label=label))
+            self.gh.comment(repo, number, self.t(repo, ONLY_BABYSITTERS, label=label))
             return
         state = self.store.pull_request(repo, number)
         if not state["ativa"]:
@@ -409,7 +423,8 @@ class Bot:
                              falhas=int(state.get("falhas", 0)) + 1)
                 self.store.save_pull_request(state)
                 self.store.log(repo, number, "babysit_erro", None, {"erro": str(error), "fase": "review"})
-                self.gh.comment(repo, number, f"{tag('ck-revisor')} · o review falhou antes de rodar:\n\n```\n{error}\n```")
+                self.gh.comment(repo, number, self.t(repo, "{who} · o review falhou antes de rodar:\n\n```\n{error}\n```",
+                                                     who=tag("ck-revisor"), error=error))
                 return
             if findings is None:
                 state.update(fase="aguardando_humano", head_sha=head_sha,
@@ -444,9 +459,7 @@ class Bot:
             if int(state.get("rodadas", 0)) >= babysit.MAX_RODADAS:
                 state["fase"] = "bloqueado"
                 self.store.save_pull_request(state)
-                self.gh.comment(repo, number, f"{tag('ck-watchdog')} · o babysit bateu "
-                                f"{babysit.MAX_RODADAS} rodadas sem limpar; paro aqui até um push "
-                                "humano, uma resposta ou a label ser recolocada.")
+                self.gh.comment(repo, number, self.t(repo, BLOCKED, who=tag("ck-watchdog"), n=babysit.MAX_RODADAS))
                 return
             if babysit.pending(state["achados"]):
                 try:
@@ -457,8 +470,8 @@ class Bot:
                     self.store.save_pull_request(state)
                     self.store.log(repo, number, "babysit_erro", None,
                                    {"erro": str(error), "fase": "corrigindo"})
-                    self.gh.comment(repo, number, f"{tag('ck-babysitter')} · o fixer falhou antes de rodar:"
-                                    f"\n\n```\n{error}\n```")
+                    self.gh.comment(repo, number, self.t(repo, "{who} · o fixer falhou antes de rodar:\n\n```\n{error}\n```",
+                                                         who=tag("ck-babysitter"), error=error))
                 return
         if state["fase"] in ("limpo", "aguardando_humano"):
             threads = self.gh.review_threads(repo, number)
@@ -493,6 +506,7 @@ class Bot:
         trailer = f"Ckbot: ck-babysitter · sessão {session} · {name}\nPedido-por: @{pedido}"
         prompt = babysit.build_fixer_prompt(state, requester or "?", repo, cwd, branch, trailer,
                                            head["ref"], pr.get("title") or "", pr.get("body") or "")
+        prompt += texts.language_note(self.lang(repo))
         self.store.log(repo, number, "babysit_fix", None,
                        {"fase": "corrigindo", "modelo": name, "motor": model["motor"], "sessao": session, "cwd": cwd})
         try:
@@ -506,13 +520,15 @@ class Bot:
                 self.store.save_pull_request(state)
                 self.store.log(repo, number, "babysit_erro", None,
                                {"erro": str(error), "fase": "corrigindo", "reconstruir": True})
-                self.gh.comment(repo, number, f"{tag('ck-babysitter')} · a sessão do fixer não pôde ser "
-                                "retomada; na próxima volta reconstruo o contexto pelo ledger.")
+                self.gh.comment(repo, number, self.t(
+                    repo, "{who} · a sessão do fixer não pôde ser retomada; na próxima volta reconstruo o contexto "
+                    "pelo ledger.", who=tag("ck-babysitter")))
             else:
                 state["fase"] = "aguardando_humano"
                 self.store.save_pull_request(state)
                 self.store.log(repo, number, "babysit_erro", None, {"erro": str(error), "fase": "corrigindo"})
-                self.gh.comment(repo, number, f"{tag('ck-babysitter')} · o fixer falhou nesta rodada:\n\n```\n{error}\n```")
+                self.gh.comment(repo, number, self.t(repo, "{who} · o fixer falhou nesta rodada:\n\n```\n{error}\n```",
+                                                     who=tag("ck-babysitter"), error=error))
             return
         state["sessao"] = session
         state["rodadas"] = int(state.get("rodadas", 0)) + 1
@@ -531,11 +547,10 @@ class Bot:
         self.store.save_pull_request(state)
         self.store.log(repo, number, "babysit_fix_fim", None,
                        {"fase": state["fase"], "rodadas": state["rodadas"], "sessao": session})
-        self.gh.comment(repo, number, f"{tag('ck-babysitter', session, name)} · rodada de correção\n\n{reply}")
+        self.gh.comment(repo, number, self.t(repo, "{who} · rodada de correção\n\n{reply}",
+                                             who=tag("ck-babysitter", session, name), reply=reply))
         if state["fase"] == "bloqueado":
-            self.gh.comment(repo, number, f"{tag('ck-watchdog')} · o babysit bateu "
-                            f"{babysit.MAX_RODADAS} rodadas sem limpar; paro aqui até um push "
-                            "humano, uma resposta ou a label ser recolocada.")
+            self.gh.comment(repo, number, self.t(repo, BLOCKED, who=tag("ck-watchdog"), n=babysit.MAX_RODADAS))
 
     def review_pending(self, repo: str, pr: int) -> bool:
         """Review da PR na fila (label ainda lá) ou rodando."""
@@ -561,52 +576,59 @@ class Bot:
         issue["pr"] = pr["number"]
         label = config.repo(self.data, repo).get("review_label", "ckbot:review")
         self.gh.add_labels(repo, pr["number"], [label])
-        self.gh.comment(repo, number, f"{tag('ck-vigia')} · a PR #{pr['number']} está aberta e coloquei `{label}` "
-                        "nela: o review roda numa sessão nova, sem o contexto desta issue.")
+        self.gh.comment(repo, number, self.t(
+            repo, "{who} · a PR #{pr} está aberta e coloquei `{label}` nela: o review roda numa sessão nova, sem o "
+            "contexto desta issue.", who=tag("ck-vigia"), pr=pr["number"], label=label))
         log.info("%s#%s: review pedido na PR #%s", repo, number, pr["number"])
 
     def merge_and_tag(self, repo: str, number: int, tag: str, merge: bool = True) -> bool:
         """Merge da PR da issue (se `merge`) e, se pedido, tag e release; comenta cada passo na issue.
         PR já mergeada: pula o merge e a tag sai do commit do merge."""
-        say = lambda text: self.gh.comment(repo, number, f"🤖 **ck-release** · {text}")  # noqa: E731 (`tag` aqui é a versão)
+        say = lambda template, **kw: self.gh.comment(  # noqa: E731 (`tag` aqui é a versão)
+            repo, number, "🤖 **ck-release** · " + self.t(repo, template, **kw))
         pr = self.gh.pr_for_issue(repo, number)
         if pr is not None and not merge:
-            say(f"a PR #{pr['number']} ainda está aberta: peça o merge antes (ou \"mergeia e gera a tag\").")
+            say("a PR #{pr} ainda está aberta: peça o merge antes (ou \"mergeia e gera a tag\").", pr=pr["number"])
             return False
         if pr is not None:
-            say(f"mergeando a PR #{pr['number']} (`{pr['head']['ref']}` → `{pr['base']['ref']}`)...")
+            say("mergeando a PR #{pr} (`{head}` → `{base}`)...", pr=pr["number"], head=pr["head"]["ref"],
+                base=pr["base"]["ref"])
             log.info("%s#%s: mergeando a PR #%s", repo, number, pr["number"])
             try:
                 sha = self.gh.merge_pr(repo, pr["number"], config.repo(self.data, repo).get("merge_metodo", "merge"))
             except Exception as error:  # noqa: BLE001 - conflito, check falhando, revisão pendente
-                say(f"o GitHub recusou o merge da PR #{pr['number']}:\n\n```\n{error}\n```")
+                say("o GitHub recusou o merge da PR #{pr}:\n\n```\n{error}\n```", pr=pr["number"], error=error)
                 return False
-            say(f"PR #{pr['number']} mergeada (`{sha[:7]}`).")
+            say("PR #{pr} mergeada (`{sha}`).", pr=pr["number"], sha=sha[:7])
             self.store.log(repo, number, "merge", None, {"pr": pr["number"], "sha": sha})
         else:
             done = self.gh.merged_pr_for_issue(repo, number)
             if done is not None:
                 sha = done["merge_commit_sha"]
-                say(f"a PR #{done['number']} já está mergeada (`{sha[:7]}`)" + ("; sigo para a tag." if tag else "."))
+                say("a PR #{pr} já está mergeada (`{sha}`); sigo para a tag." if tag else
+                    "a PR #{pr} já está mergeada (`{sha}`).", pr=done["number"], sha=sha[:7])
             elif merge:
-                say(f"não achei PR aberta nem mergeada desta issue (branch `{number}-...`). Nada mergeado.")
+                say("não achei PR aberta nem mergeada desta issue (branch `{n}-...`). Nada mergeado.", n=number)
                 return False
             else:
                 base = config.repo(self.data, repo).get("base", "main")
                 sha = self.gh.branch_sha(repo, base)
-                say(f"esta issue não tem PR: a tag sai do topo da `{base}` (`{sha[:7]}`).")
+                say("esta issue não tem PR: a tag sai do topo da `{base}` (`{sha}`).", base=base, sha=sha[:7])
         if not tag:
+            return True
+        if not config.profile(self.data, repo)["tag_no_merge"]:
+            say("tags estão desligadas neste repositório; fiz só o merge.")
             return True
         if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
             tag = next_tag(self.gh.tags(repo))
-        say(f"criando a tag `{tag}` em `{sha[:7]}` e a release...")
+        say("criando a tag `{tag}` em `{sha}` e a release...", tag=tag, sha=sha[:7])
         try:
             self.gh.create_tag(repo, tag, sha)
             link = self.gh.create_release(repo, tag)
         except Exception as error:  # noqa: BLE001 - tag que já existe, token sem permissão
-            say(f"a tag `{tag}` falhou:\n\n```\n{error}\n```")
+            say("a tag `{tag}` falhou:\n\n```\n{error}\n```", tag=tag, error=error)
             return True
-        say(f"tag `{tag}` e release criadas: {link}")
+        say("tag `{tag}` e release criadas: {link}", tag=tag, link=link)
         self.store.log(repo, number, "tag", None, {"tag": tag, "sha": sha})
         log.info("%s#%s: tag %s criada", repo, number, tag)
         return True
@@ -657,17 +679,20 @@ class Bot:
             repo=repo, issue_data=item, phase=phase, skill=skill,
             cwd=cwd, branch=branch, conversation=talk, notes=notes,
             prints=self.data["prints"]["modo"], first=first, review=review, trailer=trailer,
-        )
+        ) + texts.language_note(self.lang(repo))
         log.info("%s#%s: rodando fase %s com %s (sessão %s)", repo, number, phase, name, session)
-        doing = DOING.get(phase, f"na fase {phase}")
+        doing = self.t(repo, DOING[phase]) if phase in DOING else self.t(repo, "na fase {phase}", phase=phase)
         if resuming:
             since = time.strftime("%H:%M", time.localtime(last[1]))
-            self.gh.comment(repo, number, f"{who} · caí no meio da fase `{phase}` (começada às {since}) e "
-                            "estou retomando agora, na mesma sessão.")
+            self.gh.comment(repo, number, self.t(
+                repo, "{who} · caí no meio da fase `{phase}` (começada às {since}) e estou retomando agora, na "
+                "mesma sessão.", who=who, phase=phase, since=since))
         else:
-            self.gh.comment(repo, number, f"{who} · começando a fase `{phase}`: {doing}. Skill `{skill}`, "
-                            f"branch `{branch}`" + (f", commits no nome de @{requester}" if requester else "")
-                            + ". Respondo aqui quando terminar.")
+            author = self.t(repo, ", commits no nome de @{requester}", requester=requester) if requester else ""
+            self.gh.comment(repo, number, self.t(
+                repo, "{who} · começando a fase `{phase}`: {doing}. Skill `{skill}`, branch `{branch}`{author}. "
+                "Respondo aqui quando terminar.", who=who, phase=phase, doing=doing, skill=skill, branch=branch,
+                author=author))
         started = time.monotonic()
         try:
             session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} {phase}", fresh=fresh)
@@ -675,24 +700,27 @@ class Bot:
             self.store.log(repo, number, "limite", None, {"fase": phase})
             if self.data["claude"].get("ao_bater_limite") == "opencode" and "opencode" in self.engines:
                 issue["modelos"][phase] = next(n for n, m in self.data["modelos"].items() if m["motor"] == "opencode")
-                notes.append("A assinatura do Claude bateu o limite; esta fase passou para o OpenCode.")
+                notes.append(self.t(repo, "A assinatura do Claude bateu o limite; esta fase passou para o OpenCode."))
                 self.store.save(issue)
                 return self.run_phase(repo, item, issue, talk, notes, first, review)
             log.warning("%s#%s: assinatura do Claude no limite", repo, number)
-            self.gh.comment(repo, number, f"{who} · A assinatura do Claude bateu o limite de uso. Volto quando liberar.")
+            self.gh.comment(repo, number, self.t(
+                repo, "{who} · A assinatura do Claude bateu o limite de uso. Volto quando liberar.", who=who))
             issue["aguardando"] = True
             self.store.save(issue)
             return None
         except EngineError as error:
             log.error("%s#%s: motor falhou na fase %s: %s", repo, number, phase, error)
-            self.gh.comment(repo, number, f"{who} · O motor falhou nesta fase e parei aqui:\n\n```\n{error}\n```")
+            self.gh.comment(repo, number, self.t(
+                repo, "{who} · O motor falhou nesta fase e parei aqui:\n\n```\n{error}\n```", who=who, error=error))
             self.store.log(repo, number, "erro", None, {"erro": str(error), "fase": phase})
             issue["aguardando"] = True
             self.store.save(issue)
             return None
         minutes = int((time.monotonic() - started) // 60)
         who = tag(role, session, f"{name}{effort}")
-        header = f"{who} · fase `{phase}` · {minutes} min\n\n" + "".join(f"> {n}\n" for n in notes)
+        header = (self.t(repo, "{who} · fase `{phase}` · {minutes} min", who=who, phase=phase, minutes=minutes)
+                  + "\n\n" + "".join(f"> {n}\n" for n in notes))
         self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
         issue["sessoes"][key] = session
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
@@ -710,7 +738,8 @@ class Bot:
         sha = sha or self.gh.pr(repo, number)["head"]["sha"]
         for f in findings:
             where = f"`{f.get('arquivo', '?')}:{f.get('linha', '?')}`"
-            body = f"{who} · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
+            body = self.t(repo, "{who} · achado `{sev}` · {title}\n\n{detail}", who=who, sev=f.get("severidade", "?"),
+                          title=f.get("titulo", ""), detail=f.get("detalhe", ""))
             try:
                 created = self.gh.review_comment(repo, number, sha, f["arquivo"], int(f["linha"]), body)
                 f["comment_id"] = created.get("id")
@@ -744,12 +773,14 @@ class Bot:
         issue_number = self.store.issue_for_pr(repo, number)
         effort = f" ({model['esforco']})" if model.get("esforco") else ""
         who = tag("ck-revisor", session, f"{name}{effort}")
-        again = ("continuando na sessão do review anterior, só no que mudou. " if reuse else
-                 "caí no meio do review anterior e estou recomeçando numa sessão nova. " if fell else "")
-        self.gh.comment(repo, number, f"{who} · {again}revisando a PR: comento aqui cada achado no arquivo; "
-                        "quem refuta e corrige é o ckbot que acompanha a PR.")
+        again = (self.t(repo, "continuando na sessão do review anterior, só no que mudou. ") if reuse else
+                 self.t(repo, "caí no meio do review anterior e estou recomeçando numa sessão nova. ") if fell else "")
+        self.gh.comment(repo, number, self.t(
+            repo, "{who} · {again}revisando a PR: comento aqui cada achado no arquivo; quem refuta e corrige é o "
+            "ckbot que acompanha a PR.", who=who, again=again))
         if issue_number:
-            self.gh.comment(repo, issue_number, f"{who} · {again}revisando a PR #{number}. Os achados saem na PR.")
+            self.gh.comment(repo, issue_number, self.t(
+                repo, "{who} · {again}revisando a PR #{n}. Os achados saem na PR.", who=who, again=again, n=number))
         scope = ("Revise o diff inteiro." if not previous_sha
                  else f"Foque no diff desde {previous_sha}; não repita achados já no ledger.")
         rules = (
@@ -774,6 +805,7 @@ class Bot:
             "revise só o que mudou desde então (o resto você já revisou nesta sessão). Não repita "
             "achados do review anterior: devolva só os novos. " + rules
         )
+        prompt += texts.language_note(self.lang(repo))
         engine_failed = False
         try:
             try:
@@ -802,8 +834,9 @@ class Bot:
                 reply = retry_reply
         if findings is None:
             clean = strip_json_block(reply)
-            self.gh.comment(repo, number, f"{header}\n\n{clean}\n\nNão consegui estruturar os achados; "
-                            "o relatório acima ficou sem o bloco JSON.")
+            self.gh.comment(repo, number, self.t(
+                repo, "{header}\n\n{clean}\n\nNão consegui estruturar os achados; o relatório acima ficou sem o "
+                "bloco JSON.", header=header, clean=clean))
             self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name,
                                                            "motor": model["motor"], "sessao": session,
                                                            "cwd": cwd, "sha": head["sha"],
@@ -813,9 +846,10 @@ class Bot:
         counts = {}
         for f in findings:
             counts[f.get("severidade", "?")] = counts.get(f.get("severidade", "?"), 0) + 1
-        summary = ", ".join(f"{n} {sev}" for sev, n in counts.items()) or "nenhum"
-        self.gh.comment(repo, number, f"{header}\n\n{len(findings)} achado(s) ({summary}), cada um "
-                        "comentado no arquivo. Quem refuta e corrige é o ckbot da issue.")
+        summary = ", ".join(f"{n} {sev}" for sev, n in counts.items()) or self.t(repo, "nenhum")
+        self.gh.comment(repo, number, self.t(
+            repo, "{header}\n\n{n} achado(s) ({summary}), cada um comentado no arquivo. Quem refuta e corrige é o "
+            "ckbot da issue.", header=header, n=len(findings), summary=summary))
         threads = self.gh.review_threads(repo, number)
         thread_by_comment = {}
         for t in threads:
@@ -832,7 +866,8 @@ class Bot:
                                                        "cwd": cwd, "sha": head["sha"],
                                                        "esforco": model.get("esforco"), "achados": findings})
         if issue_number:
-            self.gh.comment(repo, issue_number, f"{who} · review da PR #{number} terminou; o relatório está na PR.")
+            self.gh.comment(repo, issue_number, self.t(
+                repo, "{who} · review da PR #{n} terminou; o relatório está na PR.", who=who, n=number))
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])
         return findings
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import access, config
+from . import access, config, texts
 
 PROMPT = """Você é o orquestrador do ckbot. Leia os comentários abaixo (feitos numa issue do
 GitHub em que um agente está trabalhando) e separe o que é INSTRUÇÃO PARA O BOT do que é
@@ -64,31 +64,33 @@ def validate(raw: dict, data: dict, repo: str, phase: str, available_engines: se
     """(instruções válidas, avisos). Só vale modelo da lista, com motor ligado, de quem pode."""
     models = data["modelos"]
     valid, notes = [], []
+    lang = config.profile(data, repo)["idioma"]
+    say = lambda template, **kw: notes.append(texts.t(lang, template, **kw))  # noqa: E731
     for item in raw.get("instrucoes") or []:
         author = (item.get("autor") or "").lower()
         kind = item.get("tipo")
         if kind == "modelo":
             name = item.get("modelo")
             if not access.can(data, repo, author, "trocar_modelo"):
-                notes.append(f"@{author} não pode trocar o modelo.")
+                say("@{author} não pode trocar o modelo.", author=author)
             elif name not in models:
-                notes.append(f"Não tenho o modelo \"{name}\". Disponíveis: {', '.join(models)}.")
+                say("Não tenho o modelo \"{name}\". Disponíveis: {models}.", name=name, models=", ".join(models))
             elif models[name]["motor"] not in available_engines:
-                notes.append(f"O motor do {name} ({models[name]['motor']}) não está configurado.")
+                say("O motor do {name} ({motor}) não está configurado.", name=name, motor=models[name]["motor"])
             else:
                 chosen = {"tipo": "modelo", "modelo": name, "fases": item.get("fases") or [phase]}
                 effort = item.get("esforco")
                 if effort and effort in config.EFFORTS[models[name]["motor"]]:
                     chosen["esforco"] = effort
                 elif effort:
-                    notes.append(f"O {name} não aceita effort \"{effort}\"; ficou o padrão.")
+                    say("O {name} não aceita effort \"{effort}\"; ficou o padrão.", name=name, effort=effort)
                 valid.append(chosen)
         elif kind == "esforco":
             effort = item.get("esforco")
             if not access.can(data, repo, author, "trocar_modelo"):
-                notes.append(f"@{author} não pode mudar o effort.")
+                say("@{author} não pode mudar o effort.", author=author)
             elif effort not in config.EFFORTS["claude"]:
-                notes.append(f"Effort \"{effort}\" não existe; use low, medium, high, xhigh ou max.")
+                say("Effort \"{effort}\" não existe; use low, medium, high, xhigh ou max.", effort=effort)
             else:
                 valid.append({"tipo": "esforco", "esforco": effort, "fases": item.get("fases") or [phase]})
         elif kind in ("merge", "release"):
@@ -96,23 +98,23 @@ def validate(raw: dict, data: dict, repo: str, phase: str, available_engines: se
                 tag = (item.get("tag") or "").strip() or ("proxima" if kind == "release" else "")
                 valid.append({"tipo": kind, "tag": tag})
             else:
-                notes.append(f"@{author}: só o dono manda o ckbot {'mergear' if kind == 'merge' else 'gerar release'}.")
+                say("@{author}: só o dono manda o ckbot mergear." if kind == "merge" else
+                    "@{author}: só o dono manda o ckbot gerar release.", author=author)
         elif kind == "fechar":
             if access.can(data, repo, author, "merge"):
                 valid.append({"tipo": "fechar"})
             else:
-                notes.append(f"@{author}: só o dono manda o ckbot fechar a issue.")
+                say("@{author}: só o dono manda o ckbot fechar a issue.", author=author)
         elif kind in ("pausar", "retomar", "pular"):
             if access.can(data, repo, author, "aprovar"):
                 valid.append({k: v for k, v in item.items() if k != "autor"})
             else:
-                notes.append(f"@{author} não pode {kind} o bot.")
+                say("@{author} não pode {kind} o bot.", author=author, kind=kind)
     if raw.get("pedido_desconhecido"):
-        notes.append(f"Ainda não sei fazer isto: \"{raw['pedido_desconhecido']}\".")
+        say("Ainda não sei fazer isto: \"{x}\".", x=raw["pedido_desconhecido"])
     if raw.get("pedido_fora_da_lista"):
-        notes.append(
-            f"Não tenho o modelo \"{raw['pedido_fora_da_lista']}\". Disponíveis: {', '.join(models)}."
-        )
+        say("Não tenho o modelo \"{name}\". Disponíveis: {models}.", name=raw["pedido_fora_da_lista"],
+            models=", ".join(models))
     return valid, notes
 
 
