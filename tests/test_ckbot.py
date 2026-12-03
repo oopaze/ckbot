@@ -718,5 +718,28 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(runner.strip_json_block(text), "Relatório\n\nfim")
 
 
+class PullRequestStoreTest(unittest.TestCase):
+    def test_default_e_save(self):
+        store = Store(":memory:")
+        pr = store.pull_request(REPO, 12)
+        self.assertFalse(pr["ativa"])
+        self.assertEqual(pr["fase"], "aguardando_review")
+        self.assertEqual(pr["achados"], [])
+        pr.update(ativa=True, fase="revisando", head_sha="abc", autor="ana",
+                  achados=[{"id": "ckbot:1", "status": "pendente"}])
+        store.save_pull_request(pr)
+        again = store.pull_request(REPO, 12)
+        self.assertTrue(again["ativa"])
+        self.assertEqual(again["head_sha"], "abc")
+        self.assertEqual(again["achados"][0]["id"], "ckbot:1")
+
+    def test_active_pull_requests(self):
+        store = Store(":memory:")
+        pr = store.pull_request(REPO, 12)
+        pr.update(ativa=True, fase="limpo")
+        store.save_pull_request(pr)
+        self.assertEqual([p["number"] for p in store.active_pull_requests()], [12])
+
+
 if __name__ == "__main__":
     unittest.main()
