@@ -88,7 +88,10 @@ class BabysitPureTest(unittest.TestCase):
         pr = {"repo": "dono/repo", "number": 12, "head_sha": "abc", "rodadas": 1, "achados": []}
         self.assertIn("# PR #12", babysit.ledger_text(pr))
         prompt = babysit.build_fixer_prompt(pr, "renato", "dono/repo", "/tmp/wt", "branch", "x", "feat/x")
-        self.assertIn("babysit-pr", prompt)
+        self.assertNotIn("babysit-pr", prompt)  # skill que nunca existiu
+        self.assertIn("`refutar-achados`", prompt)
+        self.assertIn("O padrão é NÃO mudar código", prompt)
+        self.assertIn("mesmo sendo real e estando no diff", prompt)
         self.assertIn("não faça merge", prompt)
         self.assertIn("git push origin HEAD:feat/x", prompt)
 

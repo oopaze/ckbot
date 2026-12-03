@@ -103,7 +103,7 @@ class BabysitByProfile(unittest.TestCase):
             refute=config.harness(d, REPO, "refutar"), report="English")
         self.assertIn("`nb-refute`", prompt)
         self.assertNotIn("babysit-pr", prompt)
-        self.assertIn("Refuting:", prompt)
+        self.assertIn("Not adding:", prompt)
         self.assertIn("relatório curto em English", prompt)
 
 

@@ -109,21 +109,26 @@ def ledger_text(pr: dict) -> str:
 
 
 def build_fixer_prompt(pr: dict, autor: str, repo: str, cwd: str, branch: str, trailer: str,
-                       head_ref: str, title: str = "", body: str = "", skill: str = "babysit-pr",
+                       head_ref: str, title: str = "", body: str = "", skill: str = "refutar-achados",
                        refute: str = "refutar-achados", report: str = "pt-BR") -> str:
     achados = ledger_text(pr)
+    skills = f"`{refute}`" if skill == refute else f"`{skill}` e `{refute}`"
     return f"""Você é o ckbot no babysit da PR {repo}#{pr['number']}: {title}
 {str(body or '')[:2000]}
 
 Workspace: {cwd} (branch {branch}). Autor dos commits: {autor}.
-Use a skill `{skill}` para UMA rodada incremental. Não rode o review inicial; não faça merge,
+Faça UMA rodada incremental com {skills}. Não rode o review inicial; não faça merge,
 tag, deploy nem force push. Só empurre na branch da PR com `git push origin HEAD:{head_ref}`.
 
 Ledger (não releia o PR inteiro; use isto e o delta):
 {achados}
 
-Processe só os achados pendentes. Para cada um, use `{refute}`: corrija o que for defeito real e
-refute o resto com evidência (`Refuting:`/`Not adding:` na thread). Em thread humana,
+Processe só os achados pendentes. O padrão é NÃO mudar código: verifique cada alegação no código
+e decida pela tabela de `{refute}`. Corrija só o que quebra de verdade: caminho que roda (erro,
+teste ou CI falhando), informação ou dado errado que o usuário vê, falha de segurança, regra
+escrita do repositório. Redação, estilo, consistência, teste "por garantia" ou nit que não muda
+o que o usuário vê é refutado com `Not adding:`, mesmo sendo real e estando no diff desta PR; a
+severidade do revisor não decide nada. Em thread humana,
 corrija e resolva só se for defeito real; senão responda `Note:`/`Question:` e deixe aberta.
 Se a última palavra da thread for humana, trate como discussão, não como refutação automática.
 Rode testes/lint relacionados, use `verification-before-completion`, commite e faça push.

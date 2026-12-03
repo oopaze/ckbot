@@ -40,7 +40,7 @@ DEFAULT_HARNESS = {
     "execucao": "dev-executar-plano",
     "validacao": "testar-ticket",
     "review": "revisar-pr",
-    "babysit": "babysit-pr",
+    "babysit": "refutar-achados",  # a `babysit-pr` nunca foi publicada: o protocolo da rodada está no prompt
     "refutar": "refutar-achados",
     "commit": "criar-commit",
     "pr": "criar-pr",
