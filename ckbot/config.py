@@ -30,6 +30,7 @@ DEFAULT_HARNESS = {
     "execucao": "dev-executar-plano",
     "validacao": "testar-ticket",
     "review": "revisar-pr",
+    "babysit": "babysit-pr",
     "refutar": "refutar-achados",
     "commit": "criar-commit",
     "pr": "criar-pr",

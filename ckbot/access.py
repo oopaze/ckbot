@@ -6,8 +6,8 @@ from . import config
 
 # O que cada cargo pode fazer na issue (spec, seção "Cargos").
 CAN = {
-    "dono": {"responder", "aprovar", "trocar_modelo", "label", "review", "merge"},
-    "dev": {"responder", "aprovar", "trocar_modelo", "review"},
+    "dono": {"responder", "aprovar", "trocar_modelo", "label", "review", "babysit", "merge"},
+    "dev": {"responder", "aprovar", "trocar_modelo", "review", "babysit"},
     "revisor": {"responder"},
 }
 
