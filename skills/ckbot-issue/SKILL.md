@@ -28,7 +28,9 @@ comentário na issue e só volta a chamar você quando alguém com cargo respond
    do projeto (`AGENTS.md`/`CLAUDE.md` vencem); `git push` depois de cada commit.
 7. **Prints:** pelo canal do prompt. `wasabi` → skill `mostrar-prints` e links presignados;
    `repositorio` → commite os prints na branch em `docs/pr-assets/<issue>/` e linke o arquivo.
-   Coloque os prints como imagem no comentário (`![descrição](link)`).
+   Mostre cada print como **link** (`[descrição](link)`), nunca como imagem (`![...]` ou
+   `<img>`), em comentário ou corpo de issue/PR — imagem renderizada vira scroll infinito.
+   Esta regra vence qualquer skill que mande embutir o print.
 8. **Comentários novos durante a execução:** entre uma task e outra rode
    `ckbot comentarios <repo> <issue>`. Se algo mudar o combinado, atualize spec e plano,
    commite e diga o que mudou. Se contradiz algo já implementado, pare e pergunte.
