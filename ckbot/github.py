@@ -8,6 +8,9 @@ import urllib.parse
 import urllib.request
 
 API = "https://api.github.com"
+# Marca escondida em todo comentário do bot: com token pessoal, o bot comenta pela conta do dono
+# e o login não basta para separar o que é dele do que é do dono.
+BOT_MARK = "<!-- ckbot-bot -->"
 
 
 class GitHubError(RuntimeError):
@@ -72,7 +75,7 @@ class GitHub:
 
     # Escrita
     def comment(self, repo: str, number: int, body: str) -> dict:
-        return self._call("POST", f"/repos/{repo}/issues/{number}/comments", {"body": body})
+        return self._call("POST", f"/repos/{repo}/issues/{number}/comments", {"body": f"{body}\n\n{BOT_MARK}"})
 
     def add_labels(self, repo: str, number: int, labels: list[str]) -> None:
         self._call("POST", f"/repos/{repo}/issues/{number}/labels", {"labels": labels})

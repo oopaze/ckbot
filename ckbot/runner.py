@@ -8,6 +8,7 @@ import time
 
 from . import access, config, orchestrator, step, update
 from .engines import EngineError, LimitReached
+from .github import BOT_MARK
 
 log = logging.getLogger("ckbot")
 
@@ -23,6 +24,21 @@ DOING = {
     "execucao": "implementando o plano",
     "validacao": "validando com prints",
 }
+
+
+# Começo dos comentários do bot antes da marca (até a v0.3.2).
+OLD_BOT = ("**ckbot**", "Só quem tem cargo", "Pausado.", "A assinatura do Claude", "O motor falhou",
+           "O review falhou")
+
+
+def from_bot(data: dict, repo: str, me: str, comment: dict) -> bool:
+    body = comment.get("body") or ""
+    if BOT_MARK in body:
+        return True
+    if comment["user"]["login"].lower() != me:
+        return False
+    # conta só do bot: tudo dela é do bot; conta de gente (token pessoal): só o que tem cara de bot
+    return config.role_of(data, repo, me) is None or body.lstrip().startswith(OLD_BOT)
 
 
 def numbers(items) -> str:
@@ -147,7 +163,7 @@ class Bot:
         out = []
         for c in comments:
             login = c["user"]["login"]
-            if login.lower() == self.me:
+            if from_bot(self.data, repo, self.me, c):
                 continue
             out.append({"id": c["id"], "login": login, "body": c["body"],
                         "cargo": config.role_of(self.data, repo, login)})

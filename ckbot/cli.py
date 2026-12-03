@@ -520,7 +520,7 @@ def cmd_comentarios(args) -> None:
     me = gh.whoami().lower()
     issue = store.issue(args.repo, args.issue)
     found = [c for c in gh.comments(args.repo, args.issue, issue["ultimo_comentario"])
-             if c["user"]["login"].lower() != me]
+             if not runner.from_bot(data, args.repo, me, c)]
     if not found:
         print("Nenhum comentário novo.")
         return

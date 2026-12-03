@@ -331,6 +331,22 @@ class BotTest(unittest.TestCase):
             t.join()
         self.assertEqual(len(bot.running), 1)
 
+    def test_comentario_do_dono_pela_mesma_conta_do_bot_vale(self):
+        # token pessoal: o bot comenta como "ana", que também é a dona
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine(["Posso seguir?" + FOOTER_WAIT, '{"instrucoes": []}', "Seguindo." + FOOTER_WAIT])
+        bot = Bot(data(), Store(":memory:"), gh, {"opencode": engine}, "ana")
+        bot.tick()
+        gh.comments_ += [
+            comment(1, "ana", "**ckbot** · fase `triagem` · resposta antiga, sem marca"),
+            comment(2, "ana", "vi a label\n\n<!-- ckbot-bot -->"),
+            comment(3, "ana", "Pode seguir"),
+        ]
+        bot.tick()
+        self.assertEqual(len(engine.prompts), 3)  # triagem, orquestrador, próxima fase
+        self.assertIn("Pode seguir", engine.prompts[-1][0])
+        self.assertNotIn("resposta antiga", engine.prompts[-1][0])
+
     def test_tirar_a_label_pausa(self):
         gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
         bot = self.bot(gh, FakeEngine(["ok" + FOOTER_WAIT]))
