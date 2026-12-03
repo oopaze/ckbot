@@ -11,6 +11,7 @@ from .engines import EngineError, LimitReached
 log = logging.getLogger("ckbot")
 
 ONLY_OWNER = "Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
+LOOKING = "**ckbot** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
 PHASE_ORDER = list(config.PHASES)
 
 
@@ -100,6 +101,7 @@ class Bot:
                 log.info("%s#%s: label não foi posta por um dono; removida", repo, number)
                 return
             log.info("%s#%s: ativada", repo, number)
+            self.gh.comment(repo, number, LOOKING.format(fase=issue["fase"]))
             first = issue["ultimo_comentario"] == 0 and issue["fase"] == "triagem"
             issue["ativa"] = True
             self.store.log(repo, number, "ativada")

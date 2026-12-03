@@ -263,7 +263,8 @@ class BotTest(unittest.TestCase):
         self.assertIn("dev-issues-em-lote", prompt)  # harness padrão da triagem
         self.assertIn("Quero um painel.", prompt)
         self.assertEqual(model, "deepseek-v4.1-flash")
-        self.assertTrue(gh.posted[0].startswith("**ckbot** · fase `triagem`"))
+        self.assertIn("já estou olhando", gh.posted[0])  # aviso antes da fase, que demora
+        self.assertTrue(gh.posted[1].startswith("**ckbot** · fase `triagem`"))
         self.assertIn("ckbot:aguardando", gh.added)
         # aguardando e sem comentário de quem tem cargo: não roda de novo
         gh.comments_.append(comment(1, "zeca", "faz em Rust"))
