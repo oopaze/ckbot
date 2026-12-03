@@ -589,6 +589,24 @@ class BotTest(unittest.TestCase):
         bot.handle_babysit(REPO, pr, "ckbot:babysit")
         self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "bloqueado")
 
+    def test_thread_humana_nova_acorda_o_fixer(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = [{"id": "PRRT_9", "isResolved": False, "comments": {"nodes": [
+            {"databaseId": 999, "body": "humano: isso quebra", "path": "b.py", "line": 7,
+             "author": {"login": "bia"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
+        engine = FakeEngine(["tratei"])
+        bot = self.bot(gh, engine)
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=True, head_sha="headsha", reviewed_sha="headsha", fase="limpo",
+                     sessao="ses_1", modelo="deepseek-v4.1-flash")
+        bot.store.save_pull_request(state)
+        bot.tick()
+        state = bot.store.pull_request(REPO, 12)
+        self.assertEqual(state["achados"][0]["origem"], "humano")
+        self.assertEqual(state["achados"][0]["status"], "pendente")
+
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         engine = FakeEngine(['{"achados": []}'])
@@ -897,6 +915,22 @@ class PullRequestStoreTest(unittest.TestCase):
         pr.update(ativa=True, fase="limpo")
         store.save_pull_request(pr)
         self.assertEqual([p["number"] for p in store.active_pull_requests()], [12])
+
+    def test_status_mostra_pr_em_babysit(self):
+        from ckbot import cli
+        store = Store(":memory:")
+        pr = store.pull_request(REPO, 12)
+        pr.update(ativa=True, fase="corrigindo", head_sha="abc", rodadas=1)
+        store.save_pull_request(pr)
+        with mock.patch.object(cli, "Store", return_value=store), \
+                mock.patch.object(cli, "config") as cfg:
+            cfg.load.return_value = data()
+            from io import StringIO
+            import contextlib
+            out = StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.cmd_status(mock.Mock())
+        self.assertIn("#12", out.getvalue())
 
 
 if __name__ == "__main__":

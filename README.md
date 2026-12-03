@@ -101,6 +101,23 @@ no nome de quem pediu (quem ativou a issue ou o último dono/dev que comentou), 
 5. Em PR, a label `ckbot:review` roda o review numa sessão separada da issue, que só comenta os achados na PR. Recolocar a label retoma a sessão do review anterior da PR e revisa só o que mudou.
    Na validação, o ckbot da issue passa cada achado pelo `refutar-achados` e corrige o que não for refutável.
 
+## Babysit de PR
+
+PRs sem issue podem ser acompanhadas pela label `ckbot:babysit` (dono ou dev, PR do próprio repo).
+Enquanto a label estiver lá:
+
+- o review roda numa sessão nova a cada head, no worktree da PR, e cada achado vira uma thread;
+- um fixer persistente recebe só o delta + ledger, ataca os achados do ckbot e as threads humanas
+  com a skill `babysit-pr` + `refutar-achados`, commita e faz push na branch da PR;
+- thread humana só é resolvida quando há correção real; caso contrário fica `Note:`/`Question:`
+  aberta para a pessoa decidir;
+- o ciclo review → correção → review para em `MAX_RODADAS = 3`, quando a label é removida ou
+  quando a PR fecha;
+- nunca faz merge, tag ou deploy.
+
+Para criar a label num repo já configurado, rode `ckbot repo add <dono/repo>` de novo. O status
+aparece em `ckbot status` e a sessão do fixer em `ckbot sessoes <dono/repo#n>`.
+
 ## Testes
 
 ```bash
