@@ -64,6 +64,10 @@ def ensure_worktree(repo_cfg: dict, number: int, title: str) -> tuple[str, str]:
     base = Path(repo_cfg["caminho"])
     branch = f"{number}-{slug(title)}"
     path = base / ".ckbot" / "worktrees" / branch
+    exclude = base / ".git" / "info" / "exclude"
+    if exclude.parent.exists() and ".ckbot/" not in (exclude.read_text() if exclude.exists() else ""):
+        with exclude.open("a") as handle:  # as worktrees não sujam o git status do clone
+            handle.write("\n.ckbot/\n")
     if not path.exists():
         subprocess.run(["git", "-C", str(base), "fetch", "-q", "origin"], check=True)
         default = repo_cfg.get("base", "main")
