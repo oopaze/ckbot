@@ -115,8 +115,9 @@ Enquanto a label estiver lá:
   quando a PR fecha;
 - nunca faz merge, tag ou deploy.
 
-Para criar a label num repo já configurado, rode `ckbot repo add <dono/repo>` de novo. O status
-aparece em `ckbot status` e a sessão do fixer em `ckbot sessoes <dono/repo#n>`.
+As labels do ckbot são criadas sozinhas na primeira volta do `ckbot run` (e também por
+`ckbot repo add <dono/repo>`). O status aparece em `ckbot status` e a sessão do fixer em
+`ckbot sessoes <dono/repo#n>`.
 
 ## Testes
 
