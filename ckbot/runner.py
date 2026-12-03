@@ -8,7 +8,7 @@ import re
 import threading
 import time
 
-from . import access, babysit, config, orchestrator, step, texts, update
+from . import access, babysit, config, nbflow, orchestrator, step, texts, update
 from .engines import EngineError, LimitReached
 from .github import BOT_MARK
 
@@ -125,6 +125,7 @@ class Bot:
         self.git_lock = threading.Lock()
         self.authors: dict[str, tuple[str, str]] = {}
         self.labels_ready: set[str] = set()  # labels do repositório já conferidas neste processo
+        self.nbflow = nbflow.NbFlow(self)  # fluxo do perfil autopilot (fila do nb-powers)
         self.draining = False  # versão nova esperando: não começa passo novo até os atuais acabarem  # `git worktree add` no mesmo clone não pode ser simultâneo
 
     # Idioma do perfil do repositório (texts.py)
@@ -151,14 +152,15 @@ class Bot:
         self.running = {k: t for k, t in self.running.items() if t.is_alive()}
         return set(self.running)
 
-    def dispatch(self, key: tuple, fn, *args) -> None:
+    def dispatch(self, key: tuple, fn, *args) -> bool:
+        """Roda `fn` numa thread; False quando não começou (já rodando, limite, versão nova)."""
         busy = self.busy()
         if key in busy:
             log.info("%s#%s: passo ainda rodando", key[1], key[2])
-            return
+            return False
         if self.draining:
             log.info("%s#%s: versão nova do ckbot esperando; começo depois de reiniciar", key[1], key[2])
-            return
+            return False
         limit = int(self.data.get("paralelo", 0) or 0)
         if limit:
             # vagas guardadas para o outro tipo (issue x review) que ele ainda não está usando
@@ -168,7 +170,7 @@ class Bot:
             if len(busy) + held >= limit:
                 log.info("%s#%s: limite de %s em paralelo (%s guardada(s) para %s); fica para a próxima volta",
                          key[1], key[2], limit, held, other)
-                return
+                return False
 
         def guarded():
             try:
@@ -179,6 +181,7 @@ class Bot:
         thread = threading.Thread(target=guarded, name=f"{key[1]}#{key[2]}", daemon=True)
         self.running[key] = thread
         thread.start()
+        return True
 
     def run_forever(self, plugin_paths=()) -> None:
         every = self.data.get("atualizar_a_cada_minutos", 10) * 60
@@ -212,7 +215,8 @@ class Bot:
         """Cria no repositório as labels que faltam (uma vez por processo)."""
         if repo in self.labels_ready:
             return
-        for name, color, description in config.bot_labels(cfg):
+        extra = nbflow.LABELS if config.profile(self.data, repo)["fluxo"] == "nb" else []
+        for name, color, description in config.bot_labels(cfg) + extra:
             try:
                 self.gh.create_label(repo, name, color, description)
             except Exception as error:  # noqa: BLE001 - label é conveniência; não para a volta
@@ -250,6 +254,11 @@ class Bot:
             self.dispatch(("issue", repo, item["number"]), self.handle_issue, repo, item, label)
         for item in babysits.values():
             self.dispatch(("babysit", repo, item["number"]), self.handle_babysit, repo, item, babysit_label)
+        if config.profile(self.data, repo)["fluxo"] == "nb":
+            try:
+                self.nbflow.tick(repo, cfg)
+            except Exception:  # noqa: BLE001 - a fila do nb não pode derrubar o resto da volta
+                log.exception("%s: fluxo nb", repo)
         for item in reviews:
             if item["number"] in babysits:
                 self.gh.remove_label(repo, item["number"], review_label)
@@ -259,8 +268,8 @@ class Bot:
     # Trava das labels
     def owner_labeled(self, repo: str, number: int, label: str, action: str = "label") -> bool:
         allowed, who = access.label_allowed(self.data, repo, self.gh.events(repo, number), label, action)
-        if not allowed and action == "review" and (who or "").lower() == self.me:
-            allowed = True  # o próprio bot pediu o review da PR que abriu
+        if not allowed and action in ("review", "babysit") and (who or "").lower() == self.me:
+            allowed = True  # o próprio bot pediu o review/babysit da PR que abriu
         if not allowed:
             self.gh.remove_label(repo, number, label)
             if action == "review":

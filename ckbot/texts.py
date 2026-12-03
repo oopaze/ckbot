@@ -89,6 +89,17 @@ EN = {
     "criando a tag `{tag}` em `{sha}` e a release...": "creating tag `{tag}` on `{sha}` and the release...",
     "a tag `{tag}` falhou:\n\n```\n{error}\n```": "tag `{tag}` failed:\n\n```\n{error}\n```",
     "tag `{tag}` e release criadas: {link}": "tag `{tag}` and release created: {link}",
+    # fluxo nb (perfil autopilot)
+    "{who} · preparando: triagem, se vale a pena, duplicatas e ordem por impacto. Posto a ordem aqui.":
+        "{who} · preparing: triage, worth-it check, duplicates and impact order. I'll post the order here.",
+    "{who} · pronto para atacar, nesta ordem:\n\n{report}": "{who} · ready to work, in this order:\n\n{report}",
+    "{who} · propostas para fechar (só com o seu sim; nada foi fechado):\n\n{rows}":
+        "{who} · proposed to close (only with your yes; nothing was closed):\n\n{rows}",
+    "{who} · o fix da unidade {unit} terminou sem PR aberta; parei aqui.":
+        "{who} · the fix for unit {unit} finished without an open PR; I stopped here.",
+    "{who} · a unidade {unit} precisa de você: {reason}": "{who} · unit {unit} needs you: {reason}",
+    "{who} · Pronto. A PR #{pr} foi revisada e está pronta. Para aceitar, responda \"merge it\" aqui.":
+        "{who} · Done. PR #{pr} is reviewed and ready. To accept it, reply \"merge it\" here.",
     # notas do orquestrador
     "@{author} não pode trocar o modelo.": "@{author} cannot change the model.",
     "Não tenho o modelo \"{name}\". Disponíveis: {models}.": "I don't have the model \"{name}\". Available: {models}.",

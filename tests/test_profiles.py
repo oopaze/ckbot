@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ckbot import access, config, engines, orchestrator, texts
+from ckbot import access, config, engines, nbflow, orchestrator, texts
 from ckbot.runner import BLOCKED, DOING, LOOKING, ONLY_BABYSITTERS, ONLY_OWNER, ONLY_REVIEWERS, Bot
 from ckbot.store import Store
 from test_ckbot import ISSUE, REPO, FakeEngine, FakeGitHub, comment, data, labeled
@@ -51,7 +51,8 @@ class Profiles(unittest.TestCase):
 class Language(unittest.TestCase):
     def test_every_github_text_has_an_english_version(self):
         root = Path(__file__).parent.parent / "ckbot"
-        used = {ONLY_OWNER, ONLY_REVIEWERS, ONLY_BABYSITTERS, LOOKING, BLOCKED, *DOING.values()}
+        used = {ONLY_OWNER, ONLY_REVIEWERS, ONLY_BABYSITTERS, LOOKING, BLOCKED, *DOING.values(),
+                nbflow.PREPARING, nbflow.PREPARED, nbflow.NOT_WORTH, nbflow.NO_PR, nbflow.STOPPED, nbflow.READY}
         for name in ("runner.py", "orchestrator.py"):
             for node in ast.walk(ast.parse((root / name).read_text())):
                 if not isinstance(node, ast.Call):
