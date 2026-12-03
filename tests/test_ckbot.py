@@ -618,6 +618,19 @@ class BotTest(unittest.TestCase):
         self.assertFalse(state["ativa"])
         self.assertEqual(state["fase"], "parado")
 
+    def test_recolocar_label_retoma_do_parado(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        bot = self.bot(gh, FakeEngine([]))
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=False, fase="parado", head_sha="headsha", reviewed_sha="headsha")
+        bot.store.save_pull_request(state)
+        bot.tick()
+        state = bot.store.pull_request(REPO, 12)
+        self.assertTrue(state["ativa"])
+        self.assertEqual(state["fase"], "limpo")
+
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         engine = FakeEngine(['{"achados": []}'])
