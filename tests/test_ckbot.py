@@ -655,5 +655,36 @@ class LabelsTest(unittest.TestCase):
                 gh.create_label("o/r", "ckbot", "5319e7", "liga")
 
 
+class ParserTest(unittest.TestCase):
+    def test_json_identado_em_bloco(self):
+        reply = ('Relatório.\n```json\n{\n  "achados": [\n'
+                 '    {"severidade": "alta", "arquivo": "a.py", "linha": 3, "titulo": "x", "detalhe": "y"}\n'
+                 '  ]\n}\n```\n')
+        from ckbot import runner
+        self.assertEqual(runner.parse_findings(reply)[0]["arquivo"], "a.py")
+
+    def test_json_compacto(self):
+        from ckbot import runner
+        reply = 'ok {"achados": [{"severidade": "baixa", "arquivo": "b.py", "linha": 9}]}'
+        self.assertEqual(runner.parse_findings(reply)[0]["arquivo"], "b.py")
+
+    def test_json_sem_achados(self):
+        from ckbot import runner
+        self.assertEqual(runner.parse_findings('```json\n{\n  "achados": []\n}\n```'), [])
+
+    def test_sem_json(self):
+        from ckbot import runner
+        self.assertIsNone(runner.parse_findings("só o relatório, sem JSON"))
+
+    def test_json_invalido(self):
+        from ckbot import runner
+        self.assertIsNone(runner.parse_findings('{"achados": [}'))
+
+    def test_remove_bloco_json_do_relatorio(self):
+        from ckbot import runner
+        text = 'Relatório\n```json\n{"achados": []}\n```\nfim'
+        self.assertEqual(runner.strip_json_block(text), "Relatório\n\nfim")
+
+
 if __name__ == "__main__":
     unittest.main()
