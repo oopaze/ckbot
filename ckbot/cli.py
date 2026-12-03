@@ -555,6 +555,7 @@ def cmd_status(args) -> None:
     for pr in prs:
         print(f"  {pr['repo']}#{pr['number']}  fase={pr['fase']}  head={pr.get('head_sha') or '-'}  "
               f"review={pr.get('reviewed_sha') or '-'}  rodada={pr.get('rodadas', 0)}  "
+              f"sessão={pr.get('sessao') or '-'}  "
               f"pendentes={sum(1 for f in pr.get('achados') or [] if f.get('status') == 'pendente')}")
 
 

@@ -96,7 +96,16 @@ def ensure_pr_worktree(repo_cfg: dict, number: int, head_ref: str, head_sha: str
                                capture_output=True, text=True).stdout.strip()
         if dirty:
             raise RuntimeError(f"worktree da PR #{number} tem alteração local; não vou descartar")
+        local = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
+                               capture_output=True, text=True).stdout.strip()
+        if local and local != head_sha:
+            ancestor = subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor",
+                                       local, head_sha], capture_output=True, text=True)
+            if ancestor.returncode != 0:
+                raise RuntimeError(f"worktree da PR #{number} tem commit local não empurrado; não vou descartar")
         subprocess.run(["git", "-C", str(path), "checkout", "-q", "-B", branch, head_sha], check=True)
+    subprocess.run(["git", "-C", str(path), "branch", "--set-upstream-to", f"origin/{head_ref}", branch],
+                   capture_output=True, text=True)
     return str(path), branch
 
 

@@ -506,7 +506,7 @@ class BotTest(unittest.TestCase):
         bot = self.bot(gh, engine)
         bot.tick()
         self.assertEqual(len(engine.prompts), 1)  # o babysit fez o review
-        self.assertNotIn("ckbot:review", gh.removed)  # a label one-shot não foi processada
+        self.assertIn("ckbot:review", gh.removed)  # a label one-shot foi removida
         self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "limpo")
 
     def test_review_roda_na_worktree_da_pr(self):
@@ -525,7 +525,7 @@ class BotTest(unittest.TestCase):
               "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
         gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
-            {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+            {"databaseId": 900, "body": "🤖 achado\n<!-- ckbot-bot -->", "path": "a.py", "line": 3,
              "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
         engine = FakeEngine(['```json\n{"achados": [{"severidade": "alta", "arquivo": "a.py", '
                              '"linha": 3, "titulo": "x", "detalhe": "y"}]}\n```'])
@@ -555,7 +555,7 @@ class BotTest(unittest.TestCase):
               "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
         gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
-            {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+            {"databaseId": 900, "body": "🤖 achado\n<!-- ckbot-bot -->", "path": "a.py", "line": 3,
              "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
         engine = FakeEngine(["corrigi", "corrigi 2"])
         bot = self.bot(gh, engine)
@@ -571,12 +571,82 @@ class BotTest(unittest.TestCase):
         self.assertGreaterEqual(len(fix_sessions), 1)
         self.assertEqual(bot.store.pull_request(REPO, 12)["sessao"], "sessao-1")
 
-    def test_max_rodadas_bloqueia(self):
+    def test_falha_de_review_nao_marca_head_revisado(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = []
+        engine = FakeEngine(["sem json", "ainda sem json"])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        state = bot.store.pull_request(REPO, 12)
+        self.assertIsNone(state["reviewed_sha"])
+        self.assertEqual(state["review_falhou"], "headsha")
+        self.assertEqual(len(engine.prompts), 2)
+        bot.tick()
+        self.assertEqual(len(engine.prompts), 2)  # não re-revisa o mesmo head falho
+
+    def test_sessao_morta_do_fixer_e_reconstruida(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
+            {"databaseId": 900, "body": "🤖 achado\n<!-- ckbot-bot -->", "path": "a.py", "line": 3,
+             "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
+        class ExpireOnce(FakeEngine):
+            def __init__(self, replies):
+                super().__init__(replies)
+                self.expired = False
+            def run(self, prompt, model, cwd, session=None, title="", fresh=False):
+                if session == "morta" and not self.expired:
+                    self.expired = True
+                    raise EngineError("sessão não existe")
+                return super().run(prompt, model, cwd, session, title, fresh)
+        engine = ExpireOnce(["corrigi"])
+        bot = self.bot(gh, engine)
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=True, head_sha="headsha", reviewed_sha="headsha", fase="corrigindo",
+                     sessao="morta", modelo="deepseek-v4.1-flash",
+                     achados=[{"id": "thread:PRRT_1", "origem": "ckbot", "thread_id": "PRRT_1",
+                               "comment_id": 900, "arquivo": "a.py", "linha": 3, "status": "pendente",
+                               "severidade": "alta", "titulo": "x", "detalhe": "y"}])
+        bot.store.save_pull_request(state)
+        bot.tick()
+        self.assertIsNone(bot.store.pull_request(REPO, 12)["sessao"])
+        bot.tick()
+        self.assertTrue(bot.store.pull_request(REPO, 12)["sessao"])
+        self.assertGreaterEqual(getattr(engine, "started", 0), 1)
+
+    def test_resposta_humana_desbloqueia(self):
         pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
               "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
         gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
             {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+             "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"},
+            {"databaseId": 901, "body": "Ainda quebra no caso X.", "path": "a.py", "line": 3,
+             "author": {"login": "bia"}, "createdAt": "2026-12-03T12:01:00Z"}]}}]
+        engine = FakeEngine(["corrigi"])
+        bot = self.bot(gh, engine)
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=True, head_sha="headsha", reviewed_sha="headsha", fase="bloqueado",
+                     rodadas=3, achados=[{"id": "thread:PRRT_1", "origem": "ckbot",
+                                          "thread_id": "PRRT_1", "comment_id": 900,
+                                          "arquivo": "a.py", "linha": 3, "status": "pendente",
+                                          "severidade": "alta", "titulo": "x", "detalhe": "y",
+                                          "ultimo_comentario_id": 900, "ultimo_autor": "bot"}])
+        bot.store.save_pull_request(state)
+        bot.tick()
+        state = bot.store.pull_request(REPO, 12)
+        self.assertEqual(state["fase"], "corrigindo")
+        self.assertEqual(state["rodadas"], 1)
+
+    def test_max_rodadas_bloqueia(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
+            {"databaseId": 900, "body": "🤖 achado\n<!-- ckbot-bot -->", "path": "a.py", "line": 3,
              "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
         bot = self.bot(gh, FakeEngine([]))
         state = bot.store.pull_request(REPO, 12)
@@ -630,6 +700,22 @@ class BotTest(unittest.TestCase):
         state = bot.store.pull_request(REPO, 12)
         self.assertTrue(state["ativa"])
         self.assertEqual(state["fase"], "limpo")
+
+    def test_revisando_com_head_novo_faz_review(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "s2", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = []
+        engine = FakeEngine(['```json\n{"achados": []}\n```'])
+        bot = self.bot(gh, engine)
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=True, head_sha="s2", reviewed_sha="s1", fase="revisando")
+        bot.store.save_pull_request(state)
+        bot.tick()
+        state = bot.store.pull_request(REPO, 12)
+        self.assertEqual(state["reviewed_sha"], "s2")
+        self.assertEqual(state["fase"], "limpo")
+        self.assertEqual(len(engine.prompts), 1)
 
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
@@ -869,6 +955,27 @@ class ReviewThreadsTest(unittest.TestCase):
             threads = gh.review_threads(REPO, 12)
         self.assertEqual(threads[0]["id"], "PRRT_1")
 
+    def test_commit_local_nao_empurrado_aborta(self):
+        import tempfile
+        from pathlib import Path
+        from ckbot import step
+        def fake_run(cmd, **kwargs):
+            if "status" in cmd:
+                return mock.Mock(stdout="", stderr="", returncode=0)
+            if "rev-parse" in cmd:
+                return mock.Mock(stdout="local\n", stderr="", returncode=0)
+            if "merge-base" in cmd:
+                return mock.Mock(stdout="", stderr="", returncode=1)
+            return mock.Mock(stdout="", stderr="", returncode=0)
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / ".git" / "info").mkdir(parents=True)
+            (base / ".git" / "info" / "exclude").write_text("")
+            (base / ".ckbot" / "worktrees" / "pr-12").mkdir(parents=True)
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                with self.assertRaises(RuntimeError):
+                    step.ensure_pr_worktree({"caminho": folder}, 12, "x", "abc")
+
     def test_worktree_suja_aborta_sem_descartar(self):
         import tempfile
         from pathlib import Path
@@ -911,6 +1018,10 @@ class ParserTest(unittest.TestCase):
     def test_json_invalido(self):
         from ckbot import runner
         self.assertIsNone(runner.parse_findings('{"achados": [}'))
+
+    def test_achados_malformados_nao_viram_lista_vazia(self):
+        from ckbot import runner
+        self.assertIsNone(runner.parse_findings('{"achados": ["texto"]}'))
 
     def test_remove_bloco_json_do_relatorio(self):
         from ckbot import runner
@@ -964,7 +1075,7 @@ class BabysitCycleTest(unittest.TestCase):
               "user": {"login": "ana"}, "head": {"ref": "x", "sha": "s1", "repo": {"full_name": REPO}}}
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
         gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
-            {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+            {"databaseId": 900, "body": "🤖 achado\n<!-- ckbot-bot -->", "path": "a.py", "line": 3,
              "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
         engine = FakeEngine([
             '```json\n{"achados": [{"severidade": "alta", "arquivo": "a.py", "linha": 3, '
@@ -979,7 +1090,7 @@ class BabysitCycleTest(unittest.TestCase):
             bot.tick()      # fixer
             self.assertTrue(bot.store.pull_request(REPO, 12)["sessao"])
             gh.threads = [{"id": "PRRT_1", "isResolved": True, "comments": {"nodes": [
-                {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+                {"databaseId": 900, "body": "🤖 achado\n<!-- ckbot-bot -->", "path": "a.py", "line": 3,
                  "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"},
                 {"databaseId": 901, "body": "Fixed in abc1234.", "path": "a.py", "line": 3,
                  "author": {"login": "ana"}, "createdAt": "2026-12-03T12:01:00Z"}]}}]
