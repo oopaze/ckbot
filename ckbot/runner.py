@@ -8,7 +8,7 @@ import re
 import threading
 import time
 
-from . import access, babysit, config, nbflow, orchestrator, step, texts, update
+from . import access, babysit, cleanup, config, nbflow, orchestrator, step, texts, update
 from .engines import EngineError, LimitReached
 from .github import BOT_MARK
 
@@ -121,6 +121,7 @@ class Bot:
     def __init__(self, data: dict, store, gh, engines: dict, me: str):
         self.data, self.store, self.gh, self.engines = data, store, gh, engines
         self.me = me.lower()
+        self.swept: dict[str, float] = {}  # última limpeza de disco por repositório
         self.running: dict[tuple, threading.Thread] = {}  # um passo por issue/PR de cada vez
         self.git_lock = threading.Lock()
         self.authors: dict[str, tuple[str, str]] = {}
@@ -264,6 +265,37 @@ class Bot:
                 self.gh.remove_label(repo, item["number"], review_label)
                 continue
             self.dispatch(("review", repo, item["number"]), self.handle_review, repo, item, review_label)
+        self.cleanup(repo, cfg, set(labeled) | set(babysits) | {i["number"] for i in reviews})
+
+    # Limpeza de disco
+    def cleanup(self, repo: str, cfg: dict, labeled: set[int]) -> None:
+        """Fim da PR ou da entrega: apaga a worktree que ninguém usa mais (a cada 10 min). Disco
+        abaixo de `disco_minimo_gb`: na hora, e também as cópias abandonadas dos agentes."""
+        now = time.monotonic()
+        try:
+            low = cleanup.free_gb(cfg["caminho"]) < float(self.data.get("disco_minimo_gb", 5))
+        except OSError:
+            return  # clone ainda não existe
+        if now - self.swept.get(repo, -1e9) < (120 if low else 600):
+            return
+        self.swept[repo] = now
+        needed = (labeled | {k[2] for k in self.busy() if k[1] == repo}
+                  | {i["number"] for i in self.store.active() if i["repo"] == repo}
+                  | {p["number"] for p in self.store.active_pull_requests() if p["repo"] == repo})
+        try:
+            removed, kept = cleanup.sweep_ckbot(cfg["caminho"], needed)
+            if low:
+                log.warning("%s: disco com menos de %s GB livres; limpando cópias abandonadas", repo,
+                            self.data.get("disco_minimo_gb", 5))
+                more_removed, more_kept = cleanup.sweep_abandoned(
+                    self.data.get("limpeza_abandonadas", ["/tmp/opencode/*", "/tmp/eval-*"]))
+                removed, kept = removed + more_removed, kept + more_kept
+        except Exception:  # noqa: BLE001 - limpeza não pode derrubar a volta
+            log.exception("%s: limpeza de disco", repo)
+            return
+        if removed or kept:
+            log.info("%s: limpeza apagou %s; ficaram %s (livre: %.1f GB)", repo, ", ".join(removed) or "nada",
+                     ", ".join(kept) or "nada", cleanup.free_gb(cfg["caminho"]))
 
     # Trava das labels
     def owner_labeled(self, repo: str, number: int, label: str, action: str = "label") -> bool:

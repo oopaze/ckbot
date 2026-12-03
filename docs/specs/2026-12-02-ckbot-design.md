@@ -76,6 +76,12 @@ GitHub (issues, comentários, labels, PRs)
   Dentro do limite, `--reserva-review` e `--reserva-issue` guardam vagas para cada tipo.
   Cada passo avisa na issue ao começar (fase, modelo, skill, branch) e responde com o resultado
   ao terminar. O review avisa na PR e na issue de onde ela saiu, ao começar e ao terminar.
+- **Limpeza de disco:** a cada 10 min o ckbot apaga a worktree de issue ou PR que acabou (PR
+  mergeada ou fechada, entrega feita, review avulso terminado) e que ninguém mexe há 1 h. Com
+  menos de `disco_minimo_gb` livres (padrão 5), limpa na hora e também as cópias abandonadas dos
+  agentes (`limpeza_abandonadas`, padrão `/tmp/opencode/*` e `/tmp/eval-*`, paradas há 3 h).
+  Nunca apaga cópia com mudança local ou commit fora do GitHub: dessas tira só o `node_modules` e
+  afins, e o resto vai para o log.
 
 ## Fases (label de estado na issue)
 
