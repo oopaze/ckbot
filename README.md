@@ -57,6 +57,9 @@ Antes de **todo** comando, o ckbot confere a versão mais nova:
   volta e outra, nunca no meio de um passo;
 - avisa quando tem versão nova ("[ckbot] ckbot: versão nova v0.2.1 → v0.2.2. Atualizando…"), no terminal e no log do serviço;
 - clone com alteração local não é tocado (só avisa que tem versão nova).
+- o `ckbot run` reinicia na hora com a versão nova. Passo no OpenCode segue rodando no servidor
+  dele e, na volta, o ckbot se reconecta à mesma sessão e espera, sem mandar o pedido de novo. Só
+  passo no Claude (o `claude -p` morre junto) faz o ckbot esperar ele acabar antes de reiniciar.
 
 `ckbot versao` mostra o que está instalado. Desligar: `CKBOT_NO_UPDATE=1` ou
 `"auto_update": false` no config.

@@ -59,6 +59,8 @@ EN = {
     "{who} · achado `{sev}` · {title}\n\n{detail}": "{who} · finding `{sev}` · {title}\n\n{detail}",
     "continuando na sessão do review anterior, só no que mudou. ":
         "continuing in the previous review session, only on what changed. ",
+    "caí no meio do review anterior e estou retomando a mesma sessão. ":
+        "I went down in the middle of the previous review and I'm resuming the same session. ",
     "caí no meio do review anterior e estou recomeçando numa sessão nova. ":
         "I went down in the middle of the previous review and I'm restarting in a fresh session. ",
     "{who} · {again}revisando a PR: comento aqui cada achado no arquivo; quem refuta e corrige é o ckbot que acompanha a PR.":

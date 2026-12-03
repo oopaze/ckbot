@@ -9,7 +9,7 @@ import threading
 import time
 
 from . import access, babysit, cleanup, config, nbflow, orchestrator, step, texts, update
-from .engines import EngineError, LimitReached
+from .engines import Claude, EngineError, LimitReached
 from .github import BOT_MARK
 
 log = logging.getLogger("ckbot")
@@ -201,9 +201,10 @@ class Bot:
                         update.ensure_latest(self.data, list(plugin_paths))  # só plugins, se for o caso
                 if changed:
                     self.draining = True
-                    log.info("versão nova do ckbot: não começo passo novo; reinicio quando os %s rodando acabarem",
-                             len(self.busy()))
-            if self.draining and not self.busy():
+                    if self.must_wait():
+                        log.info("versão nova do ckbot: não começo passo novo; reinicio quando os passos no "
+                                 "Claude acabarem")
+            if self.draining and not self.must_wait():
                 log.info("reiniciando com a versão nova")
                 update.ensure_latest(self.data, list(plugin_paths))  # baixa e reinicia se o ckbot mudou
                 if update.head(update.ROOT) != started_at:
@@ -211,6 +212,11 @@ class Bot:
                 self.draining = False  # nada mudou (ex.: clone com alteração local): segue na versão atual
             self.tick(wait=False)
             time.sleep(self.data.get("intervalo_segundos", 60))
+
+    def must_wait(self) -> bool:
+        """Reiniciar agora mata o `claude -p` dos passos no Claude (é filho deste processo). Os do
+        OpenCode seguem no servidor dele e, na volta seguinte, o passo se reconecta à sessão."""
+        return Claude.active > 0
 
     def ensure_labels(self, repo: str, cfg: dict) -> None:
         """Cria no repositório as labels que faltam (uma vez por processo)."""
@@ -807,14 +813,20 @@ class Bot:
         prev = self.store.last_log(repo, number, "review") or {}
         reuse = (reuse_session and bool(prev.get("sessao")) and prev.get("motor") == model["motor"]
                  and prev.get("modelo") == name and prev.get("esforco") == model.get("esforco"))
-        session = prev["sessao"] if reuse else engine.start(f"{repo}#{number} review", cwd, spec)
+        fell_session = (last[2].get("sessao") if fell and model["motor"] == "opencode" and not reuse
+                        and last[2].get("modelo") == name and last[2].get("esforco") == model.get("esforco")
+                        else None)  # o review seguiu rodando no OpenCode: reconecta em vez de refazer
+        session = (prev["sessao"] if reuse else fell_session
+                   or engine.start(f"{repo}#{number} review", cwd, spec))
         log.info("%s#%s: review com %s (sessão %s%s)", repo, number, name, session,
                  ", retomada" if reuse else "")
-        self.store.log(repo, number, "review_inicio", None, {"modelo": name, "sessao": session})
+        self.store.log(repo, number, "review_inicio", None, {"modelo": name, "sessao": session,
+                                                              "esforco": model.get("esforco")})
         issue_number = self.store.issue_for_pr(repo, number)
         effort = f" ({model['esforco']})" if model.get("esforco") else ""
         who = tag("ck-revisor", session, f"{name}{effort}")
         again = (self.t(repo, "continuando na sessão do review anterior, só no que mudou. ") if reuse else
+                 self.t(repo, "caí no meio do review anterior e estou retomando a mesma sessão. ") if fell_session else
                  self.t(repo, "caí no meio do review anterior e estou recomeçando numa sessão nova. ") if fell else "")
         self.gh.comment(repo, number, self.t(
             repo, "{who} · {again}revisando a PR: comento aqui cada achado no arquivo; quem refuta e corrige é o "

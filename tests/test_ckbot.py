@@ -827,6 +827,44 @@ class BotTest(unittest.TestCase):
         stored = bot.store.last_log(REPO, 12, "review")["achados"]
         self.assertEqual(stored[0]["url"], "https://x/a.py#3")
 
+    def test_review_que_caiu_no_opencode_reconecta_na_mesma_sessao(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
+        engine = FakeEngine(['{"achados": []}'])
+        bot = self.bot(gh, engine)
+        bot.store.log(REPO, 12, "review_inicio", None, {"sessao": "caida", "modelo": "deepseek-v4.1-flash",
+                                                        "esforco": "medium"})
+        bot.tick()
+        self.assertEqual(engine.sessions, [("caida", True)])
+        self.assertIn("retomando a mesma sessão", gh.posted[0])
+
+    def test_reinicia_na_hora_salvo_passo_no_claude(self):
+        from ckbot.engines import Claude
+        bot = self.bot(FakeGitHub(), FakeEngine([]))
+        self.assertFalse(bot.must_wait())  # só OpenCode rodando: reinicia e reconecta depois
+        Claude.active = 1
+        try:
+            self.assertTrue(bot.must_wait())  # `claude -p` morreria junto
+        finally:
+            Claude.active = 0
+
+    def test_opencode_ocupado_nao_recebe_o_pedido_de_novo(self):
+        from ckbot.engines import OpenCode
+        oc = OpenCode("http://x", "u", None)
+        oc.POLL_SECONDS = 0
+        states = iter([True, True, False, False])  # ocupada ao reconectar, depois livre
+        calls = []
+        with mock.patch.object(oc, "_busy", side_effect=lambda s: next(states)), \
+                mock.patch.object(oc, "_call", side_effect=lambda *a, **k: calls.append(a)), \
+                mock.patch.object(oc, "_last_reply", return_value="feito"), mock.patch("time.sleep"):
+            self.assertEqual(oc.run("faz", {}, "/w", "s1"), ("s1", "feito"))
+        self.assertEqual(calls, [])  # nada de POST /prompt
+        with mock.patch.object(oc, "_busy", side_effect=[False, True, False, False]), \
+                mock.patch.object(oc, "_call", side_effect=lambda *a, **k: calls.append(a)), \
+                mock.patch.object(oc, "_last_reply", return_value="ok"), mock.patch("time.sleep"):
+            oc.run("faz", {}, "/w", "s1")
+        self.assertEqual(calls, [("POST", "/session/s1/prompt", {"text": "faz"})])
+
     def test_review_de_novo_retoma_a_sessao_da_pr(self):
         pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         engine = FakeEngine(['{"achados": []}', '{"achados": []}'])

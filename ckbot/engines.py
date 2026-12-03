@@ -11,11 +11,15 @@ import base64
 import json
 import os
 import subprocess
+import threading
 import uuid
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+_ACTIVE_LOCK = threading.Lock()
 
 
 class EngineError(RuntimeError):
@@ -90,7 +94,14 @@ class OpenCode:
     def run(self, prompt, model, cwd, session=None, title="", fresh=False):
         if session is None:
             session = self.new_session(title or "ckbot", cwd, model)
-        self._call("POST", f"/session/{session}/prompt", {"text": prompt}, timeout=120)
+        try:
+            working = self._busy(session)
+        except ConnectionError:
+            working = False
+        if not working:
+            self._call("POST", f"/session/{session}/prompt", {"text": prompt}, timeout=120)
+        # sessão ainda trabalhando (o ckbot reiniciou no meio do passo): espera a vez dela
+        # terminar em vez de mandar o mesmo pedido de novo
         start, idle = time.monotonic(), 0
         time.sleep(5)  # o agente leva um instante para aparecer como ocupado
         while time.monotonic() - start < self.timeout:
@@ -129,7 +140,18 @@ class Claude:
     def start(self, title: str, cwd: str, model: dict) -> str:
         return str(uuid.uuid4())  # o `claude -p --session-id` aceita o id escolhido aqui
 
+    active = 0  # `claude -p` rodando agora: são filhos do ckbot e morrem se ele reiniciar
+
     def run(self, prompt, model, cwd, session=None, title="", fresh=False):
+        with _ACTIVE_LOCK:
+            Claude.active += 1
+        try:
+            return self._run(prompt, model, cwd, session, fresh)
+        finally:
+            with _ACTIVE_LOCK:
+                Claude.active -= 1
+
+    def _run(self, prompt, model, cwd, session, fresh):
         command = [self.binary, "-p", prompt, "--output-format", "json", "--model", model["id"]]
         if model.get("esforco"):
             command += ["--effort", model["esforco"]]
