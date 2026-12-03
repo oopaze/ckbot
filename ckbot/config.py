@@ -50,8 +50,8 @@ DEFAULT_MODELS = {
     },
     "sonnet": {"motor": "claude", "esforco": "high",
                "fases": ["triagem", "brainstorm", "spec", "plano", "review"]},
-    "opus": {"motor": "claude", "esforco": "high", "fases": ["brainstorm", "spec", "review"]},
-    "haiku": {"motor": "claude", "esforco": "medium", "fases": ["execucao"]},
+    "opus": {"motor": "claude", "esforco": "medium", "fases": ["brainstorm", "spec", "review"]},
+    "haiku": {"motor": "claude", "esforco": "high", "fases": ["execucao"]},
 }
 
 DEFAULT = {
