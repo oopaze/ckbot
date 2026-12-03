@@ -308,6 +308,42 @@ def cmd_harness(args) -> None:
         print(f"{event:12} {config.harness(data, args.repo or '', event)}")
 
 
+SECRETS = ("github_token", "opencode_senha", "claude_token", "anthropic_api_key")
+
+
+def cmd_segredo(args) -> None:
+    """Sem interação: o valor vem do stdin e nunca é impresso."""
+    if args.acao == "set":
+        if args.nome not in SECRETS:
+            sys.exit(f"segredo deve ser um de: {', '.join(SECRETS)}")
+        value = sys.stdin.readline().strip()
+        if not value:
+            sys.exit("valor vazio no stdin; nada gravado")
+        vault.put(args.nome, value)
+    for name in SECRETS:
+        print(f"{name:18} {vault.mask(vault.get(name))}")
+
+
+def cmd_motor(args) -> None:
+    """Configura OpenCode, Claude e prints por flag (o mesmo que o setup pergunta)."""
+    data = config.load()
+    if args.opencode:
+        data["opencode"]["modo"] = args.opencode
+    if args.opencode_url:
+        data["opencode"]["url"] = args.opencode_url
+    if args.opencode_usuario:
+        data["opencode"]["usuario"] = args.opencode_usuario
+    if args.claude:
+        data["claude"]["modo"] = args.claude
+    if args.ao_bater_limite:
+        data["claude"]["ao_bater_limite"] = args.ao_bater_limite
+    if args.prints:
+        data["prints"]["modo"] = args.prints
+    config.save(data)
+    print(json.dumps({k: data[k] for k in ("opencode", "claude", "prints", "orquestrador")},
+                     indent=2, ensure_ascii=False))
+
+
 # execução
 def make_bot(data: dict) -> runner.Bot:
     gh = GitHub(vault.get("github_token") or "")
@@ -360,6 +396,20 @@ def main(argv=None) -> int:
 
     sub.add_parser("setup", help="instalação guiada").set_defaults(func=cmd_setup)
     sub.add_parser("doctor", help="testa a configuração").set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("segredo", help="grava segredo vindo do stdin (sem interação)")
+    p.add_argument("acao", choices=("set", "list"))
+    p.add_argument("nome", nargs="?")
+    p.set_defaults(func=cmd_segredo)
+
+    p = sub.add_parser("motor", help="OpenCode, Claude e prints por flag (sem interação)")
+    p.add_argument("--opencode", choices=("local", "online"))
+    p.add_argument("--opencode-url")
+    p.add_argument("--opencode-usuario")
+    p.add_argument("--claude", choices=("assinatura", "api", "nenhum"))
+    p.add_argument("--ao-bater-limite", choices=("pausar", "opencode"))
+    p.add_argument("--prints", choices=("wasabi", "repositorio"))
+    p.set_defaults(func=cmd_motor)
 
     p = sub.add_parser("repo", help="repositórios")
     p.add_argument("acao", choices=("add", "list"))
