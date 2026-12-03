@@ -40,7 +40,7 @@ só anda quando chega a resposta de quem tem cargo.
    configurada.
 10. **Modelos (padrão sugerido):** no OpenCode, DeepSeek v4.1 flash com effort
     max; no Claude, só Sonnet, Haiku ou Opus. O `esforcos` do config sobe ou baixa o effort de
-    uma fase acima do padrão do modelo; o review vem com `high` (o max levava ~21 min por PR).
+    uma fase acima do padrão do modelo; o review vem com `medium` e só lê o diff, sem suíte, build, preview nem navegador (no max e no high levava 20 a 40 min por PR).
 11. **Assinatura do Claude é pessoal:** o motor `claude` com a assinatura só atende issues
     ativadas pelo dono. Para o time, chave de API.
 

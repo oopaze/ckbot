@@ -832,13 +832,14 @@ class BotTest(unittest.TestCase):
         engine = FakeEngine(['{"achados": []}', '{"achados": []}'])
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
         bot = self.bot(gh, engine)
-        # review antigo no max: o effort do review agora é high, então não retoma aquela sessão
+        # review antigo no high: o effort do review agora é medium, então não retoma aquela sessão
         bot.store.log(REPO, 12, "review", None, {"sessao": "velha", "motor": "opencode",
-                                                 "modelo": "deepseek-v4.1-flash", "esforco": "max"})
+                                                 "modelo": "deepseek-v4.1-flash", "esforco": "high"})
         bot.tick()
         bot.tick()  # label recolocada depois de commits novos
         self.assertEqual(engine.sessions, [("sessao-1", True), ("sessao-1", False)])
-        self.assertIn("`deepseek-v4.1-flash (high)`", gh.posted[0])
+        self.assertIn("`deepseek-v4.1-flash (medium)`", gh.posted[0])
+        self.assertIn("NÃO rode a suíte de testes inteira", engine.prompts[0][0])  # review é leitura
         self.assertIn("desde o commit `headsha`", engine.prompts[1][0])
         self.assertIn("só o que mudou", engine.prompts[1][0])
         # sessão antiga sumiu: refaz numa sessão nova

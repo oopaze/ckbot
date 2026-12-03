@@ -796,6 +796,10 @@ class Bot:
             "Só revise: não corrija nada, não refute, "
             "não faça commit, merge nem deploy, e não comente na PR você mesmo (o ckbot posta cada "
             "achado separado, no arquivo e na linha; quem refuta e corrige é o ckbot que acompanha a PR). "
+            # o review levava 20-40 min rodando vitest, build, preview e Playwright (medido em 03/12)
+            "Review é leitura: leia o diff e o código em volta. NÃO rode a suíte de testes inteira, build, "
+            "typecheck do projeto, preview, servidor nem navegador: quem valida com testes e prints é quem "
+            "acompanha a PR. Só se precisar confirmar um achado, rode o teste do arquivo mexido. "
             "Termine a resposta com TODOS os achados neste JSON, um item por achado:\n"
             '{"achados": [{"severidade": "alta|media|baixa", "arquivo": "<caminho no repo>", '
             '"linha": <linha no arquivo novo>, "titulo": "<uma linha>", "detalhe": "<o problema, '
