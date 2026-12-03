@@ -9,6 +9,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import config, engines, runner, update, vault
@@ -476,6 +477,30 @@ def cmd_run(args) -> None:
         bot.run_forever(plugin_repos(config.load()))
 
 
+def resume_hint(data: dict, row: dict) -> str:
+    if row.get("motor") == "claude":
+        return f"cd {row['cwd']} && claude --resume {row['sessao']}"
+    return f"OpenCode em {data['opencode']['url']}: sessão {row['sessao']} (diretório {row['cwd']})"
+
+
+def cmd_sessoes(args) -> None:
+    """Sessões de modelo de cada passo, para retomar à mão: `ckbot sessoes dono/repo#7`."""
+    data, store = config.load(), Store()
+    query, params = "select * from log where evento in ('passo', 'review')", []
+    if args.alvo:
+        repo, _, number = args.alvo.rpartition("#")
+        if repo:
+            query, params = query + " and repo = ?", [repo]
+        query, params = query + " and number = ?", params + [int(number)]
+    for row in store.db.execute(query + " order by quando", params).fetchall():
+        info = json.loads(row["detalhe"] or "{}")
+        if not info.get("sessao"):
+            continue  # passo registrado antes da v0.3.2
+        when = time.strftime("%d/%m %H:%M", time.localtime(row["quando"]))
+        print(f"{when}  {row['repo']}#{row['number']}  {info.get('fase')}  {info.get('modelo')}")
+        print(f"    {resume_hint(data, info)}")
+
+
 def cmd_status(args) -> None:
     store = Store()
     rows = store.db.execute("select * from issues order by atualizada desc").fetchall()
@@ -587,6 +612,9 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_run)
 
     sub.add_parser("status", help="issues acompanhadas").set_defaults(func=cmd_status)
+    p = sub.add_parser("sessoes", help="sessões de cada passo e como retomar (ex.: dono/repo#7 ou 7)")
+    p.add_argument("alvo", nargs="?")
+    p.set_defaults(func=cmd_sessoes)
     sub.add_parser("versao", help="versão do ckbot e dos plugins").set_defaults(func=cmd_versao)
 
     p = sub.add_parser("servico", help="liga o `ckbot run` no systemd (sobe com o servidor)")

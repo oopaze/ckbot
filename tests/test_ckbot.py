@@ -1,4 +1,5 @@
 import copy
+import json
 import threading
 import time
 import unittest
@@ -267,6 +268,9 @@ class BotTest(unittest.TestCase):
         self.assertEqual(model, "deepseek-v4.1-flash")
         self.assertIn("já estou olhando", gh.posted[0])  # aviso antes da fase, que demora
         self.assertIn("começando a fase `triagem`", gh.posted[1])  # diz o que vai fazer
+        self.assertIn("sessão `sessao-1`", gh.posted[2])
+        row = bot.store.db.execute("select detalhe from log where evento = 'passo'").fetchone()
+        self.assertEqual(json.loads(row["detalhe"])["sessao"], "sessao-1")
         self.assertTrue(gh.posted[2].startswith("**ckbot** · fase `triagem`"))
         self.assertIn("ckbot:aguardando", gh.added)
         # aguardando e sem comentário de quem tem cargo: não roda de novo

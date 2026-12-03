@@ -73,6 +73,7 @@ ckbot modelo add opus --motor claude --esforco high --fases brainstorm,spec,revi
 ckbot orquestrador sonnet                             # quem entende os comentários
 ckbot paralelo 3                                      # issues ao mesmo tempo (0 = sem limite, o padrão)
 ckbot intervalo 30                                    # segundos entre uma olhada no GitHub e outra (padrão 60)
+ckbot sessoes dono/repo#7                             # sessão de cada passo e o comando para retomar
 ckbot plugin add superpowers --git obra/superpowers  # ou --path /pasta ou --marketplace
 ckbot harness set plano writing-plans --repo dono/repo
 ckbot status                                          # issues, fase, modelos, quem está aguardando

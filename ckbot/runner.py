@@ -263,13 +263,14 @@ class Bot:
             self.store.save(issue)
             return None
         minutes = int((time.monotonic() - started) // 60)
-        header = f"**ckbot** · fase `{phase}` · `{name}`{effort} · {minutes} min\n\n" + "".join(f"> {n}\n" for n in notes)
+        header = f"**ckbot** · fase `{phase}` · `{name}`{effort} · {minutes} min · sessão `{session}`\n\n" + "".join(f"> {n}\n" for n in notes)
         self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
         issue["sessoes"][key] = session
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
         self.store.save(issue)
-        self.store.log(repo, number, "passo", None, {"fase": phase, "modelo": name})
-        log.info("%s#%s: fase %s respondida na issue", repo, number, phase)
+        self.store.log(repo, number, "passo", None, {"fase": phase, "modelo": name, "motor": model["motor"],
+                                                      "sessao": session, "cwd": cwd})
+        log.info("%s#%s: fase %s respondida na issue (sessão %s, %s)", repo, number, phase, session, model["motor"])
         return None
 
     # Review por label
@@ -290,11 +291,14 @@ class Bot:
             "roda, refute o resto com evidência e responda cada thread. Não faça merge nem deploy. "
             "Termine com o relatório de corrigidos e refutados."
         )
+        session = None
         try:
-            _, reply = self.with_feedback(repo, number, "revisando a PR", lambda: self.engines[model["motor"]].run(
+            session, reply = self.with_feedback(repo, number, "revisando a PR", lambda: self.engines[model["motor"]].run(
                 prompt, model_spec(name, model), cfg["caminho"], title=f"{repo}#{number} review"))
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
-        self.gh.comment(repo, number, f"**ckbot** · review · `{name}`\n\n{reply}")
+        self.gh.comment(repo, number, f"**ckbot** · review · `{name}` · sessão `{session}`\n\n{reply}")
         self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
-        self.store.log(repo, number, "review", None, {"modelo": name})
+        self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name, "motor": model["motor"],
+                                                       "sessao": session, "cwd": cfg["caminho"]})
+        log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])
