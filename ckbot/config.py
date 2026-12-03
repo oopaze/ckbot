@@ -79,6 +79,12 @@ def load() -> dict:
                 data[key].update(value)
             else:
                 data[key] = value
+    # config gravado por versão antiga: completa os campos novos dos modelos padrão
+    for name, model in data["modelos"].items():
+        if "variant" in model and "esforco" not in model:
+            model["esforco"] = model.pop("variant")
+        for field, default in DEFAULT_MODELS.get(name, {}).items():
+            model.setdefault(field, default)
     return data
 
 

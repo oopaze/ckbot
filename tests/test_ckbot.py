@@ -146,6 +146,25 @@ class EffortTest(unittest.TestCase):
         self.assertEqual(command[command.index("--effort") + 1], "max")
 
 
+class ConfigTest(unittest.TestCase):
+    def test_config_antigo_ganha_o_effort_padrao(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps({"modelos": {
+                "deepseek-v4.1-flash": {"motor": "opencode", "provider": "opencode-go", "variant": "max",
+                                        "fases": ["triagem"]},
+                "sonnet": {"motor": "claude", "fases": ["spec"]},
+            }}))
+            with mock.patch.object(config, "CONFIG_FILE", path):
+                models = config.load()["modelos"]
+        self.assertEqual(models["deepseek-v4.1-flash"]["esforco"], "max")
+        self.assertEqual(models["sonnet"]["esforco"], "high")
+        self.assertEqual(models["sonnet"]["fases"], ["spec"])  # o que foi gravado vale
+
+
 class FooterTest(unittest.TestCase):
     def test_rodape(self):
         self.assertEqual(step.parse_footer("texto" + FOOTER_WAIT),
