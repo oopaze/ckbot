@@ -75,7 +75,11 @@ class FakeGitHub:
         return {"id": 42, "login": login, "name": login.title()}
 
     def pr(self, repo, number):
-        return {"head": {"sha": "headsha"}}
+        item = next((i for i in self.issues if i["number"] == number), {})
+        return {"number": number, "state": "open",
+                "user": item.get("user", {"login": "ana"}),
+                "head": item.get("head", {"ref": "x", "sha": "headsha", "repo": {"full_name": repo}}),
+                "base": {"ref": "main"}}
 
     merged_prs, closed = [], []
 
@@ -137,6 +141,12 @@ class AccessTest(unittest.TestCase):
         self.assertTrue(access.can(d, REPO, "BIA", "aprovar"))
         self.assertFalse(access.can(d, REPO, "caio", "aprovar"))
         self.assertFalse(access.can(d, REPO, "zeca", "responder"))
+
+    def test_cargo_babysit(self):
+        d = data()
+        self.assertTrue(access.can(d, REPO, "ana", "babysit"))
+        self.assertTrue(access.can(d, REPO, "bia", "babysit"))
+        self.assertFalse(access.can(d, REPO, "caio", "babysit"))
 
 
 class OrchestratorTest(unittest.TestCase):
@@ -463,6 +473,32 @@ class BotTest(unittest.TestCase):
         self.assertTrue(findings[0]["comment_id"])
         self.assertTrue(findings[0]["url"].startswith("https://x/"))
 
+    def test_pr_autor_sem_cargo_remove_label(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "zeca"}, "head": {"ref": "x", "sha": "s", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        engine = FakeEngine([])
+        self.bot(gh, engine).tick()
+        self.assertIn("ckbot:babysit", gh.removed)
+        self.assertEqual(engine.prompts, [])
+
+    def test_pr_de_fork_remove_label(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "s", "repo": {"full_name": "outro/repo"}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        self.bot(gh, FakeEngine([])).tick()
+        self.assertIn("ckbot:babysit", gh.removed)
+
+    def test_review_ignorado_quando_tem_babysit(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit", "ckbot:review"],
+              "pull_request": {}, "user": {"login": "ana"},
+              "head": {"ref": "x", "sha": "s", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit"),
+                                             labeled("ana", "ckbot:review")])
+        engine = FakeEngine([])
+        self.bot(gh, engine).tick()
+        self.assertEqual(engine.prompts, [])  # babysit ainda não roda review nesta task
+
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         engine = FakeEngine(['{"achados": []}'])
@@ -675,6 +711,7 @@ class LabelsTest(unittest.TestCase):
         from ckbot.cli import bot_labels
         names = [n for n, _, _ in bot_labels({"label": "bot"})]
         self.assertEqual(names[:3], ["bot", "ckbot:review", "ckbot:aguardando"])
+        self.assertIn("ckbot:babysit", names)
         self.assertIn("ckbot:triagem", names)
 
     def test_criar_label_que_ja_existe_nao_falha(self):

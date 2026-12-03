@@ -27,6 +27,7 @@ def tag(who: str, session: str | None = None, model: str | None = None) -> str:
 
 ONLY_OWNER = "🤖 **ck-vigia** · Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
 ONLY_REVIEWERS = "🤖 **ck-vigia** · Só quem tem cargo **dono** ou **dev** pede review ao ckbot. Tirei a label `{label}`."
+ONLY_BABYSITTERS = "🤖 **ck-vigia** · Só quem tem cargo **dono** ou **dev** acompanha PR. Tirei a label `{label}`."
 LOOKING = "🤖 **ck-vigia** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
 PHASE_ORDER = list(config.PHASES)
 DOING = {
@@ -210,11 +211,17 @@ class Bot:
                 self.store.log(repo, issue["number"], "pausada")
         review_label = cfg.get("review_label", "ckbot:review")
         reviews = self.gh.labeled(repo, review_label)
-        log.info("%s: issues com `%s`: %s · PRs com `%s`: %s", repo, label, numbers(labeled),
-                 review_label, numbers(i["number"] for i in reviews))
+        babysit_label = cfg.get("babysit_label", "ckbot:babysit")
+        babysits = {i["number"]: i for i in self.gh.labeled(repo, babysit_label) if "pull_request" in i}
+        log.info("%s: issues com `%s`: %s · PRs com `%s`: %s · babysit: %s", repo, label, numbers(labeled),
+                 review_label, numbers(i["number"] for i in reviews), numbers(babysits))
         for item in labeled.values():
             self.dispatch(("issue", repo, item["number"]), self.handle_issue, repo, item, label)
+        for item in babysits.values():
+            self.dispatch(("babysit", repo, item["number"]), self.handle_babysit, repo, item, babysit_label)
         for item in reviews:
+            if item["number"] in babysits:
+                continue
             self.dispatch(("review", repo, item["number"]), self.handle_review, repo, item, review_label)
 
     # Trava das labels
@@ -224,7 +231,12 @@ class Bot:
             allowed = True  # o próprio bot pediu o review da PR que abriu
         if not allowed:
             self.gh.remove_label(repo, number, label)
-            text = ONLY_REVIEWERS if action == "review" else ONLY_OWNER
+            if action == "review":
+                text = ONLY_REVIEWERS
+            elif action == "babysit":
+                text = ONLY_BABYSITTERS
+            else:
+                text = ONLY_OWNER
             self.gh.comment(repo, number, text.format(label=label))
             self.store.log(repo, number, "label_recusada", who, {"label": label})
         return who if allowed else None  # quem colocou (verdadeiro) ou None
@@ -329,6 +341,34 @@ class Bot:
         self.store.save(issue)
         self.store.log(repo, issue["number"], "instrucoes", None, {"validas": valid, "avisos": notes})
         return notes
+
+    def handle_babysit(self, repo: str, item: dict, label: str) -> None:
+        number = item["number"]
+        cfg = config.repo(self.data, repo)
+        pr = self.gh.pr(repo, number)
+        if pr.get("state") in ("closed",):
+            state = self.store.pull_request(repo, number)
+            state.update(ativa=False, fase="concluido")
+            self.store.save_pull_request(state)
+            return
+        who = self.owner_labeled(repo, number, label, "babysit")
+        if not who:
+            return
+        author = ((pr.get("user") or {}).get("login") or "").lower()
+        if not access.can(self.data, repo, author, "babysit"):
+            self.gh.remove_label(repo, number, label)
+            self.gh.comment(repo, number, ONLY_BABYSITTERS.format(label=label))
+            return
+        head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
+        if head_repo != repo:
+            self.gh.remove_label(repo, number, label)
+            self.gh.comment(repo, number, ONLY_BABYSITTERS.format(label=label))
+            return
+        state = self.store.pull_request(repo, number)
+        if not state["ativa"]:
+            state.update(ativa=True, autor=author)
+            self.store.log(repo, number, "babysit_ativado", who)
+            self.store.save_pull_request(state)
 
     def review_pending(self, repo: str, pr: int) -> bool:
         """Review da PR na fila (label ainda lá) ou rodando."""
