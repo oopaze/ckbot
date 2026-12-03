@@ -579,8 +579,11 @@ class BotTest(unittest.TestCase):
                                "comment_id": 900, "arquivo": "a.py", "linha": 3, "status": "pendente",
                                "severidade": "alta", "titulo": "x", "detalhe": "y"}])
         bot.store.save_pull_request(state)
-        bot.tick()
-        bot.tick()
+        bot.tick()  # rodada 1 sem commit: espera uma pessoa (trava de "sem progresso")
+        gh.threads[0]["comments"]["nodes"].append(
+            {"databaseId": 901, "body": "Ainda quebra no caso X.", "path": "a.py", "line": 3,
+             "author": {"login": "bia"}, "createdAt": "2026-12-03T12:05:00Z"})
+        bot.tick()  # a resposta humana acorda o fixer, que retoma a mesma sessão
         fix_sessions = [s for s in engine.sessions if s[1] is False]
         self.assertGreaterEqual(len(fix_sessions), 1)
         self.assertEqual(bot.store.pull_request(REPO, 12)["sessao"], "sessao-1")
@@ -652,7 +655,7 @@ class BotTest(unittest.TestCase):
         bot.store.save_pull_request(state)
         bot.tick()
         state = bot.store.pull_request(REPO, 12)
-        self.assertEqual(state["fase"], "corrigindo")
+        self.assertEqual(state["fase"], "aguardando_humano")  # rodada sem commit: trava de "sem progresso"
         self.assertEqual(state["rodadas"], 1)
 
     def test_max_rodadas_bloqueia(self):
@@ -662,7 +665,9 @@ class BotTest(unittest.TestCase):
         gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
             {"databaseId": 900, "body": "🤖 achado\n<!-- ckbot-bot -->", "path": "a.py", "line": 3,
              "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
-        bot = self.bot(gh, FakeEngine([]))
+        d = data()
+        d["perfis"] = {"dev-powers": {"babysit_rodadas": 3}}  # teto só quando o perfil pede
+        bot = self.bot(gh, FakeEngine([]), d)
         state = bot.store.pull_request(REPO, 12)
         state.update(ativa=True, head_sha="headsha", reviewed_sha="headsha", fase="corrigindo",
                      rodadas=3, achados=[{"id": "thread:PRRT_1", "origem": "ckbot",

@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest import mock
 
 from ckbot import access, config, engines, nbflow, orchestrator, texts
-from ckbot.runner import BLOCKED, DOING, LOOKING, ONLY_BABYSITTERS, ONLY_OWNER, ONLY_REVIEWERS, Bot
+from ckbot import babysit
+from ckbot.runner import BLOCKED, DOING, LOOKING, ONLY_BABYSITTERS, ONLY_OWNER, ONLY_REVIEWERS, STALLED, Bot
 from ckbot.store import Store
 from test_ckbot import ISSUE, REPO, FakeEngine, FakeGitHub, comment, data, labeled
 
@@ -51,7 +52,7 @@ class Profiles(unittest.TestCase):
 class Language(unittest.TestCase):
     def test_every_github_text_has_an_english_version(self):
         root = Path(__file__).parent.parent / "ckbot"
-        used = {ONLY_OWNER, ONLY_REVIEWERS, ONLY_BABYSITTERS, LOOKING, BLOCKED, *DOING.values(),
+        used = {ONLY_OWNER, ONLY_REVIEWERS, ONLY_BABYSITTERS, LOOKING, BLOCKED, STALLED, *DOING.values(),
                 nbflow.PREPARING, nbflow.PREPARED, nbflow.NOT_WORTH, nbflow.NO_PR, nbflow.STOPPED, nbflow.READY}
         for name in ("runner.py", "orchestrator.py"):
             for node in ast.walk(ast.parse((root / name).read_text())):
@@ -87,6 +88,23 @@ class Language(unittest.TestCase):
         raw = {"instrucoes": [{"tipo": "merge", "tag": "", "autor": "caio"}]}
         _, notes = orchestrator.validate(raw, autopilot(), REPO, "triagem", {"opencode"})
         self.assertEqual(notes, ["@caio: your role cannot ask ckbot to merge."])
+
+
+class BabysitByProfile(unittest.TestCase):
+    def test_no_round_limit_by_default(self):
+        self.assertIsNone(config.profile(data(), REPO)["babysit_rodadas"])
+        self.assertIsNone(config.profile(autopilot(), REPO)["babysit_rodadas"])
+
+    def test_fixer_refutes_with_the_profile_skills_and_language(self):
+        pr = {"repo": REPO, "number": 12, "head_sha": "abc", "rodadas": 0, "achados": []}
+        d = autopilot()
+        prompt = babysit.build_fixer_prompt(
+            pr, "josh", REPO, "/tmp/wt", "b", "x", "feat/x", skill=config.harness(d, REPO, "babysit"),
+            refute=config.harness(d, REPO, "refutar"), report="English")
+        self.assertIn("`nb-refute`", prompt)
+        self.assertNotIn("babysit-pr", prompt)
+        self.assertIn("Refuting:", prompt)
+        self.assertIn("relatório curto em English", prompt)
 
 
 class TagSwitch(unittest.TestCase):

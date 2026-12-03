@@ -29,6 +29,8 @@ ONLY_OWNER = "🤖 **ck-vigia** · Só quem tem cargo **dono** liga o ckbot. Tir
 ONLY_REVIEWERS = "🤖 **ck-vigia** · Só quem tem cargo **dono** ou **dev** pede review ao ckbot. Tirei a label `{label}`."
 ONLY_BABYSITTERS = "🤖 **ck-vigia** · Só quem tem cargo **dono** ou **dev** acompanha PR. Tirei a label `{label}`."
 LOOKING = "🤖 **ck-vigia** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
+STALLED = ("{who} · a rodada terminou sem commit e com achados pendentes; paro aqui até um push humano, "
+           "uma resposta ou a label ser recolocada.")
 BLOCKED = ("{who} · o babysit bateu {n} rodadas sem limpar; paro aqui até um push humano, uma resposta ou a label "
            "ser recolocada.")
 PHASE_ORDER = list(config.PHASES)
@@ -503,10 +505,11 @@ class Bot:
                 state["fase"] = "corrigindo"
             self.store.save_pull_request(state)
         if state["fase"] == "corrigindo":
-            if int(state.get("rodadas", 0)) >= babysit.MAX_RODADAS:
+            limit = config.profile(self.data, repo).get("babysit_rodadas")
+            if limit and int(state.get("rodadas", 0)) >= limit:
                 state["fase"] = "bloqueado"
                 self.store.save_pull_request(state)
-                self.gh.comment(repo, number, self.t(repo, BLOCKED, who=tag("ck-watchdog"), n=babysit.MAX_RODADAS))
+                self.gh.comment(repo, number, self.t(repo, BLOCKED, who=tag("ck-watchdog"), n=limit))
                 return
             if babysit.pending(state["achados"]):
                 try:
@@ -551,8 +554,11 @@ class Bot:
             self.store.save_pull_request(state)
         pedido = state.get("pedido_por") or requester or "?"
         trailer = f"Ckbot: ck-babysitter · sessão {session} · {name}\nPedido-por: @{pedido}"
-        prompt = babysit.build_fixer_prompt(state, requester or "?", repo, cwd, branch, trailer,
-                                           head["ref"], pr.get("title") or "", pr.get("body") or "")
+        prompt = babysit.build_fixer_prompt(
+            state, requester or "?", repo, cwd, branch, trailer, head["ref"], pr.get("title") or "",
+            pr.get("body") or "", skill=config.harness(self.data, repo, "babysit"),
+            refute=config.harness(self.data, repo, "refutar"),
+            report="English" if self.lang(repo) == "en" else "pt-BR")
         prompt += texts.language_note(self.lang(repo))
         self.store.log(repo, number, "babysit_fix", None,
                        {"fase": "corrigindo", "modelo": name, "motor": model["motor"], "sessao": session, "cwd": cwd})
@@ -583,10 +589,14 @@ class Bot:
         state["head_sha"] = pr["head"]["sha"]
         state["achados"] = babysit.merge_threads(state["achados"], self.gh.review_threads(repo, number))
         state["achados"] = babysit.merge_general_comments(state["achados"], self.gh.comments(repo, number))
+        limit = config.profile(self.data, repo).get("babysit_rodadas")
+        stalled = False
         if pr["head"]["sha"] != state.get("reviewed_sha"):
             state["fase"] = "revisando"
         elif babysit.pending(state["achados"]):
-            state["fase"] = "bloqueado" if state["rodadas"] >= babysit.MAX_RODADAS else "corrigindo"
+            # sem commit novo e ainda com achado pendente: girar de novo só gastaria cota
+            stalled = not (limit and state["rodadas"] >= limit)
+            state["fase"] = "aguardando_humano" if stalled else "bloqueado"
         elif any(f.get("status") == "nota" for f in state["achados"]):
             state["fase"] = "aguardando_humano"
         else:
@@ -597,7 +607,9 @@ class Bot:
         self.gh.comment(repo, number, self.t(repo, "{who} · rodada de correção\n\n{reply}",
                                              who=tag("ck-babysitter", session, name), reply=reply))
         if state["fase"] == "bloqueado":
-            self.gh.comment(repo, number, self.t(repo, BLOCKED, who=tag("ck-watchdog"), n=babysit.MAX_RODADAS))
+            self.gh.comment(repo, number, self.t(repo, BLOCKED, who=tag("ck-watchdog"), n=limit))
+        elif stalled:
+            self.gh.comment(repo, number, self.t(repo, STALLED, who=tag("ck-watchdog")))
 
     def review_pending(self, repo: str, pr: int) -> bool:
         """Review da PR na fila (label ainda lá) ou rodando."""

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .github import BOT_MARK
 
-MAX_RODADAS = 3
 OLD_BOT = ("**ckbot**", "🤖 **ck-revisor**")
 
 
@@ -110,23 +109,25 @@ def ledger_text(pr: dict) -> str:
 
 
 def build_fixer_prompt(pr: dict, autor: str, repo: str, cwd: str, branch: str, trailer: str,
-                       head_ref: str, title: str = "", body: str = "") -> str:
+                       head_ref: str, title: str = "", body: str = "", skill: str = "babysit-pr",
+                       refute: str = "refutar-achados", report: str = "pt-BR") -> str:
     achados = ledger_text(pr)
     return f"""Você é o ckbot no babysit da PR {repo}#{pr['number']}: {title}
 {str(body or '')[:2000]}
 
 Workspace: {cwd} (branch {branch}). Autor dos commits: {autor}.
-Use a skill `babysit-pr` para UMA rodada incremental. Não rode o review inicial; não faça merge,
+Use a skill `{skill}` para UMA rodada incremental. Não rode o review inicial; não faça merge,
 tag, deploy nem force push. Só empurre na branch da PR com `git push origin HEAD:{head_ref}`.
 
 Ledger (não releia o PR inteiro; use isto e o delta):
 {achados}
 
-Processe só os achados pendentes. Para cada um, use `refutar-achados`. Em thread humana,
+Processe só os achados pendentes. Para cada um, use `{refute}`: corrija o que for defeito real e
+refute o resto com evidência (`Refuting:`/`Not adding:` na thread). Em thread humana,
 corrija e resolva só se for defeito real; senão responda `Note:`/`Question:` e deixe aberta.
 Se a última palavra da thread for humana, trate como discussão, não como refutação automática.
 Rode testes/lint relacionados, use `verification-before-completion`, commite e faça push.
-Termine com um relatório curto em pt-BR e pare.
+Termine com um relatório curto em {report} e pare.
 
 Todo commit termina com:
 {trailer}"""

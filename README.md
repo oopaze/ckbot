@@ -110,12 +110,14 @@ PRs sem issue podem ser acompanhadas pela label `ckbot:babysit` (dono ou dev, PR
 Enquanto a label estiver lá:
 
 - o review roda numa sessão nova a cada head, no worktree da PR, e cada achado vira uma thread;
-- um fixer persistente recebe só o delta + ledger, ataca os achados do ckbot e as threads humanas
-  com a skill `babysit-pr` + `refutar-achados`, commita e faz push na branch da PR;
+- um fixer persistente recebe só o delta + ledger e, para cada achado do ckbot ou thread humana,
+  corrige o que for defeito real e refuta o resto com evidência (skills `babysit` e `refutar` do
+  harness do perfil: `babysit-pr` + `refutar-achados` no padrão, `nb-refute` no `autopilot`);
 - thread humana só é resolvida quando há correção real; caso contrário fica `Note:`/`Question:`
   aberta para a pessoa decidir;
-- o ciclo review → correção → review para em `MAX_RODADAS = 3`, quando a label é removida ou
-  quando a PR fecha;
+- o ciclo review → correção → review não tem limite de rodadas (`babysit_rodadas` no perfil põe um
+  teto, se quiser); para quando uma rodada termina sem commit e com achado pendente (espera uma
+  pessoa), quando a label é removida ou quando a PR fecha;
 - nunca faz merge, tag ou deploy.
 
 As labels do ckbot são criadas sozinhas na primeira volta do `ckbot run` (e também por

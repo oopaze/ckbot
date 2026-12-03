@@ -48,6 +48,8 @@ EN = {
         "{who} · the review failed before it ran:\n\n```\n{error}\n```",
     "{who} · o babysit bateu {n} rodadas sem limpar; paro aqui até um push humano, uma resposta ou a label ser recolocada.":
         "{who} · {n} rounds without coming out clean; I'm stopping here until a human push, a reply, or the label is put back.",
+    "{who} · a rodada terminou sem commit e com achados pendentes; paro aqui até um push humano, uma resposta ou a label ser recolocada.":
+        "{who} · the round ended without a commit and with findings still open; I'm stopping here until a human push, a reply, or the label is put back.",
     "{who} · o fixer falhou antes de rodar:\n\n```\n{error}\n```":
         "{who} · the fixer failed before it ran:\n\n```\n{error}\n```",
     "{who} · a sessão do fixer não pôde ser retomada; na próxima volta reconstruo o contexto pelo ledger.":

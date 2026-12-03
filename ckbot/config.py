@@ -94,6 +94,8 @@ PROFILES = {
         "merge_por": ["dono"],      # cargos que mandam mergear pela issue
         "tag_no_merge": True,       # pode gerar tag/release depois do merge
         "plugin_fluxo": None,       # plugin que traz o preparador do fluxo (nb.py)
+        "babysit_rodadas": None,    # teto de rodadas review→correção; None = sem limite (para quando
+                                    # uma rodada termina sem commit e com achado pendente)
     },
     "autopilot": {
         "idioma": "en",
@@ -101,6 +103,7 @@ PROFILES = {
         "harness": {
             "triagem": "nb-triage", "peneira": "nb-sieve", "plano": "nb-plan",
             "execucao": "nb-fix", "review": "nb-review", "refutar": "nb-refute",
+            "babysit": "nb-refute",
         },
         "merge_por": ["dono", "dev"],
         "tag_no_merge": False,
