@@ -1,6 +1,6 @@
 # Spec — Babysit PR (ckbot)
 
-Status: Proposto
+Status: Aceito
 Data: 2026-12-03
 Escopo: B — achados do review do ckbot + threads de review humanas
 Repos envolvidos: `ckbot` (runner, estado e GitHub) e `dev-powers` (skill `babysit-pr`)

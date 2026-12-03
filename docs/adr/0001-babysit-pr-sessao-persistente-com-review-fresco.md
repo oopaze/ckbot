@@ -1,6 +1,6 @@
 # 0001. Sessão persistente do babysit com review fresco por head
 
-Status: Proposto
+Status: Aceito
 Tipo: Técnica
 Data: 2026-12-03
 
