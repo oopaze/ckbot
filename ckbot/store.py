@@ -44,11 +44,13 @@ create table if not exists pull_requests (
   fase text not null default 'aguardando_review',
   head_sha text,
   reviewed_sha text,
+  review_falhou text,
   sessao text,
   modelo text,
   rodadas integer not null default 0,
   falhas integer not null default 0,
   autor text,
+  pedido_por text,
   achados text not null default '[]',
   atualizada real not null,
   primary key (repo, number)
@@ -70,6 +72,11 @@ class Store:
             self.db.execute("alter table issues add column esforcos text not null default '{}'")
         if "pedido_por" not in columns:  # banco criado antes do autor dos commits
             self.db.execute("alter table issues add column pedido_por text")
+        pr_columns = {row["name"] for row in self.db.execute("pragma table_info(pull_requests)")}
+        if "review_falhou" not in pr_columns:
+            self.db.execute("alter table pull_requests add column review_falhou text")
+        if "pedido_por" not in pr_columns:
+            self.db.execute("alter table pull_requests add column pedido_por text")
 
     def issue(self, repo: str, number: int) -> dict:
         with self.lock:
@@ -129,8 +136,9 @@ class Store:
             if row is None:
                 return {
                     "repo": repo, "number": number, "ativa": False, "fase": "aguardando_review",
-                    "head_sha": None, "reviewed_sha": None, "sessao": None, "modelo": None,
-                    "rodadas": 0, "falhas": 0, "autor": None, "achados": [],
+                    "head_sha": None, "reviewed_sha": None, "review_falhou": None,
+                    "sessao": None, "modelo": None,
+                    "rodadas": 0, "falhas": 0, "autor": None, "pedido_por": None, "achados": [],
                 }
             data = dict(row)
             data["ativa"] = bool(data["ativa"])
@@ -141,16 +149,19 @@ class Store:
         with self.lock:
             self.db.execute(
                 """insert into pull_requests (repo, number, ativa, fase, head_sha, reviewed_sha,
-                     sessao, modelo, rodadas, falhas, autor, achados, atualizada)
-                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     review_falhou, sessao, modelo, rodadas, falhas, autor, pedido_por, achados, atualizada)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    on conflict (repo, number) do update set
                      ativa = excluded.ativa, fase = excluded.fase, head_sha = excluded.head_sha,
-                     reviewed_sha = excluded.reviewed_sha, sessao = excluded.sessao,
+                     reviewed_sha = excluded.reviewed_sha, review_falhou = excluded.review_falhou,
+                     sessao = excluded.sessao,
                      modelo = excluded.modelo, rodadas = excluded.rodadas, falhas = excluded.falhas,
-                     autor = excluded.autor, achados = excluded.achados, atualizada = excluded.atualizada""",
+                     autor = excluded.autor, pedido_por = excluded.pedido_por,
+                     achados = excluded.achados, atualizada = excluded.atualizada""",
                 (pr["repo"], pr["number"], int(pr["ativa"]), pr["fase"], pr.get("head_sha"),
-                 pr.get("reviewed_sha"), pr.get("sessao"), pr.get("modelo"), int(pr.get("rodadas", 0)),
-                 int(pr.get("falhas", 0)), pr.get("autor"),
+                 pr.get("reviewed_sha"), pr.get("review_falhou"), pr.get("sessao"), pr.get("modelo"),
+                 int(pr.get("rodadas", 0)),
+                 int(pr.get("falhas", 0)), pr.get("autor"), pr.get("pedido_por"),
                  json.dumps(pr.get("achados") or [], ensure_ascii=False), time.time()),
             )
             self.db.commit()

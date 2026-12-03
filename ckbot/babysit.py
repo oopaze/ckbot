@@ -18,7 +18,8 @@ def new_finding(id_, origem, thread_id, comment_id, arquivo, linha, severidade, 
 
 
 def _is_bot(body: str) -> bool:
-    return BOT_MARK in (body or "") or (body or "").lstrip().startswith(OLD_BOT)
+    text = (body or "").lstrip()
+    return BOT_MARK in text or text.startswith(OLD_BOT) or bool(_decision(text)[0])
 
 
 def _decision(body: str) -> tuple[str, str]:
@@ -30,7 +31,7 @@ def _decision(body: str) -> tuple[str, str]:
         ("Note:", "note", "nota"),
         ("Question:", "note", "nota"),
     ):
-        if text.startswith(prefix):
+        if text.startswith(prefix) or (text.startswith("Re:") and prefix in text):
             return decision, status
     return "", "pendente"
 
@@ -55,17 +56,40 @@ def merge_threads(existing: list[dict], threads: list[dict]) -> list[dict]:
         f["ultimo_comentario_id"] = last.get("databaseId")
         f["ultimo_comentario_em"] = last.get("createdAt")
         decision, status = _decision(last.get("body") or "")
+        is_bot = _is_bot(last.get("body") or "")
+        f["ultimo_autor"] = "bot" if is_bot else "humano"
         if t.get("isResolved"):
-            f["status"] = status if status != "pendente" else "resolvido"
+            f["status"] = "resolvido" if status in ("pendente", "nota") else status
             f["decisao"] = decision or None
-        elif status in ("nota",):
+        elif status == "nota" and is_bot:
             f["status"] = "nota"
             f["decisao"] = decision
-        elif _is_bot(last.get("body")):
+        elif is_bot:
             f["status"] = "pendente" if not decision else status
         else:
             f["status"] = "pendente"
     return out
+
+
+def merge_general_comments(achados: list[dict], comments: list[dict]) -> list[dict]:
+    """Achado sem thread é respondido em comentário geral; acompanha o primeiro 'Re:'/decisão."""
+    for f in achados:
+        if f.get("thread_id"):
+            continue
+        for c in comments:
+            if int(c.get("id") or 0) <= int(f.get("comment_id") or 0):
+                continue
+            body = c.get("body") or ""
+            if not (body.lstrip().startswith("Re:") or _is_bot(body)):
+                continue
+            decision, status = _decision(body)
+            if decision:
+                f["status"] = status
+                f["decisao"] = decision
+                f["ultimo_comentario_id"] = c.get("id")
+                f["url"] = c.get("html_url") or f.get("url")
+                break
+    return achados
 
 
 def pending(achados: list[dict]) -> list[dict]:
@@ -77,23 +101,30 @@ def ledger_text(pr: dict) -> str:
     for f in pr.get("achados") or []:
         lines.append(
             f"- [{f.get('origem')}] {f.get('status')} {f.get('arquivo')}:{f.get('linha')} — "
-            f"{f.get('titulo')} (thread {f.get('thread_id') or 'sem thread'}, commit {f.get('commit') or '-'})"
+            f"{f.get('titulo')} (thread {f.get('thread_id') or 'sem thread'}, "
+            f"comment {f.get('comment_id') or '-'}, url {f.get('url') or '-'}, "
+            f"último {f.get('ultimo_autor') or '?'}, commit {f.get('commit') or '-'})\n"
+            f"  {str(f.get('detalhe') or '')[:500]}"
         )
     return "\n".join(lines)
 
 
-def build_fixer_prompt(pr: dict, autor: str, repo: str, cwd: str, branch: str, trailer: str) -> str:
+def build_fixer_prompt(pr: dict, autor: str, repo: str, cwd: str, branch: str, trailer: str,
+                       head_ref: str, title: str = "", body: str = "") -> str:
     achados = ledger_text(pr)
-    return f"""Você é o ckbot no babysit da PR {repo}#{pr['number']}.
+    return f"""Você é o ckbot no babysit da PR {repo}#{pr['number']}: {title}
+{str(body or '')[:2000]}
+
 Workspace: {cwd} (branch {branch}). Autor dos commits: {autor}.
 Use a skill `babysit-pr` para UMA rodada incremental. Não rode o review inicial; não faça merge,
-tag, deploy nem force push. Só empurre na branch da PR.
+tag, deploy nem force push. Só empurre na branch da PR com `git push origin HEAD:{head_ref}`.
 
 Ledger (não releia o PR inteiro; use isto e o delta):
 {achados}
 
 Processe só os achados pendentes. Para cada um, use `refutar-achados`. Em thread humana,
 corrija e resolva só se for defeito real; senão responda `Note:`/`Question:` e deixe aberta.
+Se a última palavra da thread for humana, trate como discussão, não como refutação automática.
 Rode testes/lint relacionados, use `verification-before-completion`, commite e faça push.
 Termine com um relatório curto em pt-BR e pare.
 

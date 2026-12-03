@@ -69,7 +69,7 @@ def _findings_from(raw: str) -> list[dict] | None:
     found = obj.get("achados")
     if not isinstance(found, list):
         return None
-    return [f for f in found if isinstance(f, dict)]
+    return found if all(isinstance(f, dict) for f in found) else None
 
 
 def parse_findings(text: str) -> list[dict] | None:
@@ -230,6 +230,7 @@ class Bot:
             self.dispatch(("babysit", repo, item["number"]), self.handle_babysit, repo, item, babysit_label)
         for item in reviews:
             if item["number"] in babysits:
+                self.gh.remove_label(repo, item["number"], review_label)
                 continue
             self.dispatch(("review", repo, item["number"]), self.handle_review, repo, item, review_label)
 
@@ -375,32 +376,57 @@ class Bot:
             return
         state = self.store.pull_request(repo, number)
         if not state["ativa"]:
-            state.update(ativa=True, autor=author)
+            state.update(ativa=True, autor=author, pedido_por=who)
             if state["fase"] in ("bloqueado", "parado", "concluido"):
-                state.update(rodadas=0,
+                state.update(rodadas=0, review_falhou=None,
                              fase="corrigindo" if babysit.pending(state["achados"]) else "limpo")
             self.store.log(repo, number, "babysit_ativado", who)
             self.store.save_pull_request(state)
         head_sha = pr["head"]["sha"]
         if state.get("head_sha") and state["head_sha"] != head_sha:
             state["rodadas"] = 0  # push humano: zera o limite de loop automático
-        if state.get("head_sha") != head_sha or not state.get("reviewed_sha"):
-            findings = self.review_pr(repo, number, pr, cfg, state.get("reviewed_sha"))
-            if findings is None:
-                state.update(fase="aguardando_humano", head_sha=head_sha, reviewed_sha=head_sha,
+            state["review_falhou"] = None
+        if (state.get("reviewed_sha") != head_sha
+                and state.get("review_falhou") != head_sha):
+            try:
+                findings = self.review_pr(repo, number, pr, cfg, state.get("reviewed_sha"),
+                                           babysit.ledger_text(state))
+            except Exception as error:  # noqa: BLE001 - worktree/rede não podem sumir no log
+                state.update(fase="aguardando_humano", review_falhou=head_sha,
                              falhas=int(state.get("falhas", 0)) + 1)
+                self.store.save_pull_request(state)
+                self.store.log(repo, number, "babysit_erro", None, {"erro": str(error), "fase": "review"})
+                self.gh.comment(repo, number, f"{tag('ck-revisor')} · o review falhou antes de rodar:\n\n```\n{error}\n```")
+                return
+            if findings is None:
+                state.update(fase="aguardando_humano", head_sha=head_sha,
+                             review_falhou=head_sha, falhas=int(state.get("falhas", 0)) + 1)
                 self.store.save_pull_request(state)
                 return
             threads = self.gh.review_threads(repo, number)
             state["achados"] = babysit.merge_threads((state.get("achados") or []) + findings, threads)
             state["head_sha"] = head_sha
             state["reviewed_sha"] = head_sha
+            state["review_falhou"] = None
             state["fase"] = "corrigindo" if babysit.pending(state["achados"]) else "limpo"
             self.store.save_pull_request(state)
             self.store.log(repo, number, "babysit_review", None,
                            {"fase": state["fase"], "achados": len(state["achados"])})
             return
         state = self.store.pull_request(repo, number)
+        before = {f["thread_id"]: f.get("ultimo_comentario_id")
+                  for f in state["achados"] if f.get("thread_id")}
+        state["achados"] = babysit.merge_threads(state["achados"], self.gh.review_threads(repo, number))
+        human_new = any(
+            f.get("ultimo_autor") == "humano" and f.get("thread_id")
+            and f.get("ultimo_comentario_id") != before.get(f["thread_id"])
+            for f in state["achados"]
+        )
+        if human_new:
+            state["rodadas"] = 0
+            if state["fase"] in ("bloqueado", "aguardando_humano"):
+                state["fase"] = "corrigindo"
+            self.store.save_pull_request(state)
         if state["fase"] == "corrigindo":
             if int(state.get("rodadas", 0)) >= babysit.MAX_RODADAS:
                 state["fase"] = "bloqueado"
@@ -410,7 +436,16 @@ class Bot:
                                 "humano, uma resposta ou a label ser recolocada.")
                 return
             if babysit.pending(state["achados"]):
-                self.run_fixer(repo, number, cfg, state, pr)
+                try:
+                    self.run_fixer(repo, number, cfg, state, pr)
+                except Exception as error:  # noqa: BLE001 - worktree/rede não podem sumir no log
+                    state["falhas"] = int(state.get("falhas", 0)) + 1
+                    state["fase"] = "aguardando_humano"
+                    self.store.save_pull_request(state)
+                    self.store.log(repo, number, "babysit_erro", None,
+                                   {"erro": str(error), "fase": "corrigindo"})
+                    self.gh.comment(repo, number, f"{tag('ck-babysitter')} · o fixer falhou antes de rodar:"
+                                    f"\n\n```\n{error}\n```")
                 return
         if state["fase"] in ("limpo", "aguardando_humano"):
             threads = self.gh.review_threads(repo, number)
@@ -441,24 +476,37 @@ class Bot:
             state["sessao"] = session
             state["modelo"] = name
             self.store.save_pull_request(state)
-        trailer = f"Ckbot: ck-babysitter · sessão {session} · {name}\nPedido-por: @{requester or '?'}"
-        prompt = babysit.build_fixer_prompt(state, requester or "?", repo, cwd, branch, trailer)
+        pedido = state.get("pedido_por") or requester or "?"
+        trailer = f"Ckbot: ck-babysitter · sessão {session} · {name}\nPedido-por: @{pedido}"
+        prompt = babysit.build_fixer_prompt(state, requester or "?", repo, cwd, branch, trailer,
+                                           head["ref"], pr.get("title") or "", pr.get("body") or "")
         self.store.log(repo, number, "babysit_fix", None,
-                       {"fase": "corrigindo", "modelo": name, "motor": model["motor"], "sessao": session})
+                       {"fase": "corrigindo", "modelo": name, "motor": model["motor"], "sessao": session, "cwd": cwd})
         try:
             session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} babysit", fresh=fresh)
         except EngineError as error:
             state["falhas"] = int(state.get("falhas", 0)) + 1
-            state["fase"] = "aguardando_humano"
-            self.store.save_pull_request(state)
-            self.store.log(repo, number, "babysit_erro", None, {"erro": str(error), "fase": "corrigindo"})
-            self.gh.comment(repo, number, f"{tag('ck-babysitter')} · o fixer falhou nesta rodada:\n\n```\n{error}\n```")
+            if state.get("sessao"):
+                state["sessao"] = None
+                state["modelo"] = None
+                state["fase"] = "corrigindo"
+                self.store.save_pull_request(state)
+                self.store.log(repo, number, "babysit_erro", None,
+                               {"erro": str(error), "fase": "corrigindo", "reconstruir": True})
+                self.gh.comment(repo, number, f"{tag('ck-babysitter')} · a sessão do fixer não pôde ser "
+                                "retomada; na próxima volta reconstruo o contexto pelo ledger.")
+            else:
+                state["fase"] = "aguardando_humano"
+                self.store.save_pull_request(state)
+                self.store.log(repo, number, "babysit_erro", None, {"erro": str(error), "fase": "corrigindo"})
+                self.gh.comment(repo, number, f"{tag('ck-babysitter')} · o fixer falhou nesta rodada:\n\n```\n{error}\n```")
             return
         state["sessao"] = session
         state["rodadas"] = int(state.get("rodadas", 0)) + 1
         pr = self.gh.pr(repo, number)
         state["head_sha"] = pr["head"]["sha"]
         state["achados"] = babysit.merge_threads(state["achados"], self.gh.review_threads(repo, number))
+        state["achados"] = babysit.merge_general_comments(state["achados"], self.gh.comments(repo, number))
         if pr["head"]["sha"] != state.get("reviewed_sha"):
             state["fase"] = "revisando"
         elif babysit.pending(state["achados"]):
@@ -471,6 +519,10 @@ class Bot:
         self.store.log(repo, number, "babysit_fix_fim", None,
                        {"fase": state["fase"], "rodadas": state["rodadas"], "sessao": session})
         self.gh.comment(repo, number, f"{tag('ck-babysitter', session, name)} · rodada de correção\n\n{reply}")
+        if state["fase"] == "bloqueado":
+            self.gh.comment(repo, number, f"{tag('ck-watchdog')} · o babysit bateu "
+                            f"{babysit.MAX_RODADAS} rodadas sem limpar; paro aqui até um push "
+                            "humano, uma resposta ou a label ser recolocada.")
 
     def review_pending(self, repo: str, pr: int) -> bool:
         """Review da PR na fila (label ainda lá) ou rodando."""
@@ -639,9 +691,10 @@ class Bot:
         return None
 
     # Review por label
-    def post_findings(self, repo: str, number: int, findings: list[dict], who: str) -> None:
+    def post_findings(self, repo: str, number: int, findings: list[dict], who: str,
+                      sha: str | None = None) -> None:
         """Um comentário por achado, preso ao arquivo e à linha; fora do diff, comentário solto com o caminho."""
-        sha = self.gh.pr(repo, number)["head"]["sha"]
+        sha = sha or self.gh.pr(repo, number)["head"]["sha"]
         for f in findings:
             where = f"`{f.get('arquivo', '?')}:{f.get('linha', '?')}`"
             body = f"{who} · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
@@ -655,7 +708,7 @@ class Bot:
                 f["url"] = created.get("html_url")
 
     def review_pr(self, repo: str, number: int, pr: dict, cfg: dict,
-                  previous_sha: str | None = None) -> list[dict] | None:
+                  previous_sha: str | None = None, ledger: str = "") -> list[dict] | None:
         """Review numa sessão nova no head da PR; posta os achados e devolve a lista."""
         name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
         engine, spec = self.engines[model["motor"]], model_spec(name, model)
@@ -684,6 +737,7 @@ class Bot:
             "não faça commit, merge nem deploy, e não comente na PR você mesmo (o ckbot posta cada "
             "achado separado, no arquivo e na linha; quem refuta e corrige é o ckbot que acompanha a PR). "
             f"Workspace: {cwd} (head {head['sha']}). {scope} "
+            f"Ledger anterior (não repita achados já registrados):\n{ledger or '(vazio)'}\n"
             "Termine a resposta com TODOS os achados neste JSON, um item por achado:\n"
             '{"achados": [{"severidade": "alta|media|baixa", "arquivo": "<caminho no repo>", '
             '"linha": <linha no arquivo novo>, "titulo": "<uma linha>", "detalhe": "<o problema, '
@@ -714,7 +768,7 @@ class Bot:
                                                            "motor": model["motor"], "sessao": session,
                                                            "cwd": cwd, "achados": None})
             return None
-        self.post_findings(repo, number, findings, who)
+        self.post_findings(repo, number, findings, who, head["sha"])
         counts = {}
         for f in findings:
             counts[f.get("severidade", "?")] = counts.get(f.get("severidade", "?"), 0) + 1
