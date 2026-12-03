@@ -25,6 +25,11 @@ só anda quando chega a resposta de quem tem cargo.
    qualquer issue, de qualquer autor, desde que quem colocou a label tenha cargo dono.
 6. **Review por label, só do dono:** a label de review (padrão `ckbot:review`) numa PR (ou numa
    issue com PR ligada) roda a skill `revisar-pr` do dev-powers e posta os achados na PR.
+   **Todo achado de review é confrontado com a skill `refutar-achados`** antes de virar código:
+   vale para o review da label, para o review final da execução e para achado de bot ou de
+   pessoa na PR. Cada achado é hipótese: o bot verifica no código, corrige só defeito real num
+   caminho que roda e refuta com evidência o resto. Depois posta na PR o relatório de
+   corrigidos e refutados e responde cada thread.
 7. **Quem responde e aprova:** dono ou dev respondem o brainstorm e aprovam os dois gates, em
    qualquer issue. O autor sem cargo pode comentar; o bot lê como contexto.
 8. **A cada passo o bot relê os comentários novos** de quem tem cargo (e, na execução, entre uma
@@ -96,7 +101,7 @@ Bug pula mock e vai de triagem para `dev-triagem-de-bug`; padrão conhecido usa
 | Label | Quem pode | Efeito |
 |---|---|---|
 | `ckbot` | dono | Liga o bot na issue. Tirar pausa; recolocar retoma de onde parou |
-| `ckbot:review` | dono | Na PR (ou na issue com PR ligada): roda `revisar-pr` e posta os achados com severidade na PR |
+| `ckbot:review` | dono | Na PR (ou na issue com PR ligada): roda `revisar-pr`, posta os achados com severidade e, em seguida, passa cada um pelo `refutar-achados` (corrige o real, refuta o resto com evidência) |
 | `ckbot:*` de fase | só o bot | Estado da issue |
 
 O GitHub não deixa restringir quem coloca label, então a trava é do bot: ele confere no
@@ -195,7 +200,7 @@ Cada evento aponta para uma skill de qualquer plugin instalado. Padrão: dev-pow
 | execução | `dev-executar-plano` |
 | validação | `testar-ticket` |
 | review (label) | `revisar-pr` |
-| resposta a review | `refutar-achados` |
+| resposta a review (sempre, depois de qualquer review) | `refutar-achados` |
 | commit / PR | `criar-commit` / `criar-pr` |
 
 ```bash
