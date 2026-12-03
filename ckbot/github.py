@@ -1,0 +1,81 @@
+"""Cliente mínimo da API REST do GitHub (urllib), só o que o bot usa."""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+API = "https://api.github.com"
+
+
+class GitHubError(RuntimeError):
+    pass
+
+
+class GitHub:
+    def __init__(self, token: str, api: str = API):
+        self.token = token
+        self.api = api.rstrip("/")
+
+    def _call(self, method: str, path: str, body=None, query=None):
+        url = self.api + path
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(url, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "ckbot",
+            "Content-Type": "application/json",
+        })
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as error:
+            if error.code == 404 and method == "DELETE":
+                return None  # label que já não está lá
+            raise GitHubError(f"{method} {path}: HTTP {error.code} {error.read()[:200]!r}") from error
+        return json.loads(raw) if raw.strip() else None
+
+    def _pages(self, path: str, query=None) -> list:
+        items, page = [], 1
+        while True:
+            batch = self._call("GET", path, query={**(query or {}), "per_page": 100, "page": page})
+            items.extend(batch or [])
+            if not batch or len(batch) < 100:
+                return items
+            page += 1
+
+    # Leitura
+    def whoami(self) -> str:
+        return self._call("GET", "/user")["login"]
+
+    def repo(self, repo: str) -> dict:
+        return self._call("GET", f"/repos/{repo}")
+
+    def labeled(self, repo: str, label: str) -> list[dict]:
+        """Issues e PRs abertas com a label (a API de issues devolve as duas)."""
+        return self._pages(f"/repos/{repo}/issues", {"state": "open", "labels": label})
+
+    def issue(self, repo: str, number: int) -> dict:
+        return self._call("GET", f"/repos/{repo}/issues/{number}")
+
+    def comments(self, repo: str, number: int, after_id: int = 0) -> list[dict]:
+        """Comentários da issue/PR com id maior que `after_id`, do mais antigo ao mais novo."""
+        return [c for c in self._pages(f"/repos/{repo}/issues/{number}/comments") if c["id"] > after_id]
+
+    def events(self, repo: str, number: int) -> list[dict]:
+        return self._pages(f"/repos/{repo}/issues/{number}/events")
+
+    # Escrita
+    def comment(self, repo: str, number: int, body: str) -> dict:
+        return self._call("POST", f"/repos/{repo}/issues/{number}/comments", {"body": body})
+
+    def add_labels(self, repo: str, number: int, labels: list[str]) -> None:
+        self._call("POST", f"/repos/{repo}/issues/{number}/labels", {"labels": labels})
+
+    def remove_label(self, repo: str, number: int, label: str) -> None:
+        self._call("DELETE", f"/repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")

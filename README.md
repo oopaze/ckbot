@@ -7,9 +7,10 @@ brainstorm (perguntas) → mocks e prints → spec → plano → execução → 
 Toda a conversa e todos os gates ficam na própria issue. Cada pergunta vira um comentário; o bot
 para e só anda quando chega a resposta de quem tem cargo no repositório.
 
-> **Estado:** desenho. A spec está em
-> [`docs/specs/2026-12-02-ckbot-design.md`](docs/specs/2026-12-02-ckbot-design.md); o código
-> ainda não começou.
+> **Estado:** piloto (v0.1). Spec em
+> [`docs/specs/2026-12-02-ckbot-design.md`](docs/specs/2026-12-02-ckbot-design.md) e plano em
+> [`docs/plans/2026-12-02-ckbot-piloto-plano.md`](docs/plans/2026-12-02-ckbot-piloto-plano.md).
+> No piloto, merge e deploy continuam manuais: aprovado o Gate 2, o bot avisa que a PR está pronta.
 
 ## Como funciona
 
@@ -26,13 +27,47 @@ para e só anda quando chega a resposta de quem tem cargo no repositório.
   evento pode apontar para uma skill de outro plugin.
 - **Prints:** Wasabi, ou commitados na própria branch da issue.
 
-## Instalação (planejada)
+## Instalação
+
+Python 3.11+, sem dependências. Instale na mesma máquina do motor (o motor chama
+`ckbot comentarios` entre as tasks):
 
 ```bash
-ckbot setup     # OpenCode (local ou online), Claude, GitHub, plugins, skills e prints
+git clone https://github.com/oopaze/ckbot.git && cd ckbot
+pip install -e .
+ckbot setup     # OpenCode (aqui ou online), Claude (assinatura, API ou nenhum), GitHub, plugins, prints
 ckbot doctor    # testa tudo
-ckbot run       # vigia
+ckbot run       # vigia (rode com systemd); `ckbot run --uma-vez` para testar
 ```
 
-Segredos (senha do OpenCode, token do Claude, token do GitHub) ficam no chaveiro do sistema,
-nunca no arquivo de configuração.
+Configuração em `~/.config/ckbot/config.json`; segredos (senha do OpenCode, token do Claude,
+token do GitHub) em `~/.config/ckbot/secrets.json` com permissão `0600`, nunca no config.
+
+## Comandos
+
+```bash
+ckbot repo add dono/repo --caminho /srv/repo --base main --label ckbot --review-label ckbot:review
+ckbot cargo add seu-login dono --repo dono/repo      # dono | dev | revisor
+ckbot modelo add opus --motor claude --fases brainstorm,spec,review
+ckbot orquestrador sonnet                             # quem entende os comentários
+ckbot plugin add superpowers --git obra/superpowers  # ou --path /pasta ou --marketplace
+ckbot harness set plano writing-plans --repo dono/repo
+ckbot status                                          # issues, fase, modelos, quem está aguardando
+ckbot comentarios dono/repo 42                        # para o motor: comentários novos
+```
+
+## Na issue
+
+1. O dono coloca a label `ckbot`. O bot comenta a triagem (tipo de trabalho e modelos sugeridos).
+2. Cada resposta de dono ou dev leva o bot ao próximo passo: perguntas do brainstorm, mock com
+   prints, spec, plano (Gate 1), execução, validação com prints (Gate 2).
+3. Peça em português: "usa o opus na spec", "pausa", "pula o mock". Modelo fora da lista é
+   recusado com a lista dos que existem.
+4. Tirar a label pausa; recolocar retoma.
+5. Em PR, a label `ckbot:review` roda o review e passa cada achado pelo `refutar-achados`.
+
+## Testes
+
+```bash
+python3 -m unittest discover -s tests
+```

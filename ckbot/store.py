@@ -1,0 +1,93 @@
+"""Estado do ckbot em SQLite: issues acompanhadas e log de ações."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+DB_FILE = Path(
+    os.environ.get("CKBOT_DB", Path.home() / ".local" / "share" / "ckbot" / "ckbot.db")
+)
+
+SCHEMA = """
+create table if not exists issues (
+  repo text not null,
+  number integer not null,
+  ativa integer not null default 0,
+  fase text not null default 'triagem',
+  aguardando integer not null default 0,
+  ultimo_comentario integer not null default 0,
+  sessoes text not null default '{}',
+  modelos text not null default '{}',
+  pr integer,
+  atualizada real not null,
+  primary key (repo, number)
+);
+create table if not exists log (
+  quando real not null,
+  repo text not null,
+  number integer not null,
+  evento text not null,
+  quem text,
+  detalhe text
+);
+"""
+
+
+class Store:
+    def __init__(self, path: Path | str = DB_FILE):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(path))
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    def issue(self, repo: str, number: int) -> dict:
+        row = self.db.execute(
+            "select * from issues where repo = ? and number = ?", (repo, number)
+        ).fetchone()
+        if row is None:
+            return {
+                "repo": repo, "number": number, "ativa": False, "fase": "triagem",
+                "aguardando": False, "ultimo_comentario": 0, "sessoes": {}, "modelos": {},
+                "pr": None,
+            }
+        data = dict(row)
+        data["ativa"] = bool(data["ativa"])
+        data["aguardando"] = bool(data["aguardando"])
+        data["sessoes"] = json.loads(data["sessoes"])
+        data["modelos"] = json.loads(data["modelos"])
+        return data
+
+    def save(self, issue: dict) -> None:
+        self.db.execute(
+            """insert into issues (repo, number, ativa, fase, aguardando, ultimo_comentario,
+                 sessoes, modelos, pr, atualizada)
+               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               on conflict (repo, number) do update set
+                 ativa = excluded.ativa, fase = excluded.fase, aguardando = excluded.aguardando,
+                 ultimo_comentario = excluded.ultimo_comentario, sessoes = excluded.sessoes,
+                 modelos = excluded.modelos, pr = excluded.pr, atualizada = excluded.atualizada""",
+            (
+                issue["repo"], issue["number"], int(issue["ativa"]), issue["fase"],
+                int(issue["aguardando"]), issue["ultimo_comentario"],
+                json.dumps(issue["sessoes"]), json.dumps(issue["modelos"]), issue.get("pr"),
+                time.time(),
+            ),
+        )
+        self.db.commit()
+
+    def active(self) -> list[dict]:
+        rows = self.db.execute("select repo, number from issues where ativa = 1").fetchall()
+        return [self.issue(row["repo"], row["number"]) for row in rows]
+
+    def log(self, repo: str, number: int, evento: str, quem: str | None = None, detalhe=None):
+        self.db.execute(
+            "insert into log values (?, ?, ?, ?, ?, ?)",
+            (time.time(), repo, number, evento, quem,
+             None if detalhe is None else json.dumps(detalhe, ensure_ascii=False)),
+        )
+        self.db.commit()

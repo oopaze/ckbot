@@ -1,0 +1,195 @@
+import copy
+import unittest
+from unittest import mock
+
+from ckbot import access, config, orchestrator, step
+from ckbot.engines import LimitReached
+from ckbot.runner import Bot
+from ckbot.store import Store
+
+REPO = "dono/repo"
+
+
+def data():
+    d = copy.deepcopy(config.DEFAULT)
+    d["repos"][REPO] = {
+        "caminho": "/tmp/repo", "label": "ckbot", "review_label": "ckbot:review",
+        "cargos": {"ana": "dono", "bia": "dev", "caio": "revisor"},
+    }
+    return d
+
+
+def labeled(login, label="ckbot", event="labeled"):
+    return {"event": event, "label": {"name": label}, "actor": {"login": login}}
+
+
+class FakeGitHub:
+    def __init__(self, issues=None, events=None, comments=None):
+        self.issues = issues or []
+        self.events_ = events or []
+        self.comments_ = comments or []
+        self.posted, self.added, self.removed = [], [], []
+
+    def labeled(self, repo, label):
+        return [i for i in self.issues if label in i["labels"]]
+
+    def events(self, repo, number):
+        return self.events_
+
+    def comments(self, repo, number, after_id=0):
+        return [c for c in self.comments_ if c["id"] > after_id]
+
+    def comment(self, repo, number, body):
+        self.posted.append(body)
+        return {"id": 10_000 + len(self.posted)}
+
+    def add_labels(self, repo, number, labels):
+        self.added.extend(labels)
+
+    def remove_label(self, repo, number, label):
+        self.removed.append(label)
+
+
+class FakeEngine:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.prompts = []
+
+    def run(self, prompt, model, cwd, session=None, title=""):
+        self.prompts.append((prompt, model["id"]))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return "sessao-1", reply
+
+
+FOOTER_WAIT = '\n<!-- ckbot: {"fase": "triagem", "proxima": "brainstorm", "aguardando": true} -->'
+
+
+def comment(id_, login, body):
+    return {"id": id_, "user": {"login": login}, "body": body}
+
+
+ISSUE = {"number": 7, "title": "Painel de clima", "body": "Quero um painel.", "labels": ["ckbot"]}
+
+
+class AccessTest(unittest.TestCase):
+    def test_so_o_dono_ativa(self):
+        d = data()
+        self.assertEqual(access.label_allowed(d, REPO, [labeled("ana")], "ckbot"), (True, "ana"))
+        self.assertEqual(access.label_allowed(d, REPO, [labeled("bia")], "ckbot"), (False, "bia"))
+        # quem vale é o último que colocou
+        events = [labeled("ana"), labeled("ana", event="unlabeled"), labeled("zeca")]
+        self.assertEqual(access.label_allowed(d, REPO, events, "ckbot"), (False, "zeca"))
+
+    def test_cargos(self):
+        d = data()
+        self.assertTrue(access.can(d, REPO, "BIA", "aprovar"))
+        self.assertFalse(access.can(d, REPO, "caio", "aprovar"))
+        self.assertFalse(access.can(d, REPO, "zeca", "responder"))
+
+
+class OrchestratorTest(unittest.TestCase):
+    def test_valida_modelo_cargo_e_motor(self):
+        d = data()
+        raw = {"instrucoes": [
+            {"tipo": "modelo", "modelo": "opus", "fases": ["spec"], "autor": "bia"},
+            {"tipo": "modelo", "modelo": "gpt-9", "autor": "ana"},
+            {"tipo": "modelo", "modelo": "sonnet", "autor": "caio"},
+            {"tipo": "pausar", "autor": "zeca"},
+        ], "pedido_fora_da_lista": ""}
+        valid, notes = orchestrator.validate(raw, d, REPO, "brainstorm", {"opencode", "claude"})
+        self.assertEqual(valid, [{"tipo": "modelo", "modelo": "opus", "fases": ["spec"]}])
+        self.assertTrue(any("gpt-9" in n for n in notes))
+        self.assertTrue(any("@caio" in n for n in notes))
+        self.assertTrue(any("@zeca" in n for n in notes))
+        # sem o motor do Claude, opus não vale
+        valid, notes = orchestrator.validate(raw, d, REPO, "brainstorm", {"opencode"})
+        self.assertEqual(valid, [])
+
+    def test_json_com_texto_em_volta(self):
+        self.assertEqual(orchestrator.parse_json('ok ```json\n{"instrucoes": []}\n```'), {"instrucoes": []})
+        self.assertEqual(orchestrator.parse_json("sem json"), {"instrucoes": []})
+
+
+class FooterTest(unittest.TestCase):
+    def test_rodape(self):
+        self.assertEqual(step.parse_footer("texto" + FOOTER_WAIT),
+                         {"fase": "triagem", "proxima": "brainstorm", "aguardando": True})
+        self.assertIsNone(step.parse_footer("sem rodapé"))
+        self.assertIsNone(step.parse_footer('<!-- ckbot: {"fase": "xpto"} -->'))
+
+
+@mock.patch("ckbot.step.ensure_worktree", lambda cfg, n, t: ("/tmp/wt", "7-painel-de-clima"))
+class BotTest(unittest.TestCase):
+    def bot(self, gh, engine, d=None):
+        return Bot(d or data(), Store(":memory:"), gh, {"opencode": engine}, "ckbot-app")
+
+    def test_label_de_quem_nao_e_dono_e_removida(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("bia")])
+        engine = FakeEngine([])
+        self.bot(gh, engine).tick()
+        self.assertIn("ckbot", gh.removed)
+        self.assertIn("dono", gh.posted[0])
+        self.assertEqual(engine.prompts, [])
+
+    def test_dono_ativa_e_o_bot_faz_a_triagem(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine(["É uma feature com design. Posso seguir?" + FOOTER_WAIT])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        prompt, model = engine.prompts[0]
+        self.assertIn("ckbot-issue", prompt)
+        self.assertIn("dev-issues-em-lote", prompt)  # harness padrão da triagem
+        self.assertIn("Quero um painel.", prompt)
+        self.assertEqual(model, "deepseek-v4.1-flash")
+        self.assertTrue(gh.posted[0].startswith("**ckbot** · fase `triagem`"))
+        self.assertIn("ckbot:aguardando", gh.added)
+        # aguardando e sem comentário de quem tem cargo: não roda de novo
+        gh.comments_.append(comment(1, "zeca", "faz em Rust"))
+        bot.tick()
+        self.assertEqual(len(engine.prompts), 1)
+
+    def test_comentario_do_dev_troca_modelo_em_linguagem_natural(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        orchestrator_reply = '{"instrucoes": [{"tipo": "modelo", "modelo": "deepseek-v4.1-flash", "fases": ["spec"], "autor": "bia"}]}'
+        engine = FakeEngine(["Posso seguir?" + FOOTER_WAIT, orchestrator_reply, "Primeira pergunta?" + FOOTER_WAIT])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        gh.comments_.append(comment(2, "bia", "pode seguir, e a spec faz no deepseek"))
+        bot.tick()
+        issue = bot.store.issue(REPO, 7)
+        self.assertEqual(issue["modelos"], {"spec": "deepseek-v4.1-flash"})
+        self.assertIn("Modelo de spec: deepseek-v4.1-flash.", gh.posted[-1])
+        self.assertIn("@bia (dev)", engine.prompts[-1][0])
+
+    def test_tirar_a_label_pausa(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        bot = self.bot(gh, FakeEngine(["ok" + FOOTER_WAIT]))
+        bot.tick()
+        gh.issues = []
+        bot.tick()
+        self.assertFalse(bot.store.issue(REPO, 7)["ativa"])
+
+    def test_limite_do_claude_pausa_e_avisa(self):
+        d = data()
+        d["modelos"] = {"sonnet": {"motor": "claude", "fases": ["triagem"]}}
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        bot = Bot(d, Store(":memory:"), gh, {"claude": FakeEngine([LimitReached("usage limit")])}, "ckbot-app")
+        bot.tick()
+        self.assertIn("limite", gh.posted[-1])
+        self.assertTrue(bot.store.issue(REPO, 7)["aguardando"])
+
+    def test_review_por_label_passa_pelo_refutar(self):
+        pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
+        engine = FakeEngine(["2 corrigidos, 1 refutado."])
+        self.bot(gh, engine).tick()
+        prompt = engine.prompts[0][0]
+        self.assertIn("revisar-pr", prompt)
+        self.assertIn("refutar-achados", prompt)
+        self.assertIn("ckbot:review", gh.removed)
+
+
+if __name__ == "__main__":
+    unittest.main()

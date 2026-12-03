@@ -1,0 +1,188 @@
+"""Vigia: a cada volta, olha as issues e PRs com as labels do bot e dá o próximo passo."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from . import access, config, orchestrator, step
+from .engines import EngineError, LimitReached
+
+log = logging.getLogger("ckbot")
+
+ONLY_OWNER = "Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
+PHASE_ORDER = list(config.PHASES)
+
+
+def model_spec(name: str, model: dict) -> dict:
+    return {"id": name, **model}
+
+
+class Bot:
+    def __init__(self, data: dict, store, gh, engines: dict, me: str):
+        self.data, self.store, self.gh, self.engines = data, store, gh, engines
+        self.me = me.lower()
+
+    # Volta completa
+    def tick(self) -> None:
+        for repo in self.data["repos"]:
+            try:
+                self.repo_tick(repo)
+            except Exception:  # noqa: BLE001 - um repositório com erro não para os outros
+                log.exception("falha no repositório %s", repo)
+
+    def run_forever(self) -> None:
+        while True:
+            self.tick()
+            time.sleep(self.data.get("intervalo_segundos", 60))
+
+    def repo_tick(self, repo: str) -> None:
+        cfg = config.repo(self.data, repo)
+        label = cfg.get("label", "ckbot")
+        labeled = {i["number"]: i for i in self.gh.labeled(repo, label) if "pull_request" not in i}
+        for issue in self.store.active():
+            if issue["repo"] == repo and issue["number"] not in labeled:
+                issue["ativa"] = False  # tirar a label pausa; recolocar retoma
+                self.store.save(issue)
+                self.store.log(repo, issue["number"], "pausada")
+        for item in labeled.values():
+            self.handle_issue(repo, item, label)
+        for item in self.gh.labeled(repo, cfg.get("review_label", "ckbot:review")):
+            self.handle_review(repo, item, cfg.get("review_label", "ckbot:review"))
+
+    # Trava das labels
+    def owner_labeled(self, repo: str, number: int, label: str) -> bool:
+        allowed, who = access.label_allowed(self.data, repo, self.gh.events(repo, number), label)
+        if not allowed:
+            self.gh.remove_label(repo, number, label)
+            self.gh.comment(repo, number, ONLY_OWNER.format(label=label))
+            self.store.log(repo, number, "label_recusada", who, {"label": label})
+        return allowed
+
+    # Issues
+    def conversation(self, repo: str, comments: list[dict]) -> list[dict]:
+        out = []
+        for c in comments:
+            login = c["user"]["login"]
+            if login.lower() == self.me:
+                continue
+            out.append({"id": c["id"], "login": login, "body": c["body"],
+                        "cargo": config.role_of(self.data, repo, login)})
+        return out
+
+    def handle_issue(self, repo: str, item: dict, label: str) -> None:
+        number = item["number"]
+        issue = self.store.issue(repo, number)
+        if issue["fase"] == "pronto":
+            return  # ponytail: merge/deploy ficam manuais no piloto
+        first = False
+        if not issue["ativa"]:
+            if not self.owner_labeled(repo, number, label):
+                return
+            first = issue["ultimo_comentario"] == 0 and issue["fase"] == "triagem"
+            issue["ativa"] = True
+            self.store.log(repo, number, "ativada")
+        talk = self.conversation(repo, self.gh.comments(repo, number, issue["ultimo_comentario"]))
+        with_role = [c for c in talk if c["cargo"]]
+        if talk:
+            issue["ultimo_comentario"] = max(c["id"] for c in talk)
+        if not first and issue["aguardando"] and not with_role:
+            self.store.save(issue)  # só conversa sem cargo: guarda e espera
+            return
+        notes = self.apply_instructions(repo, issue, with_role)
+        if not issue["ativa"]:
+            return
+        self.run_phase(repo, item, issue, talk, notes, first)
+
+    def apply_instructions(self, repo: str, issue: dict, with_role: list[dict]) -> list[str]:
+        if not with_role:
+            return []
+        raw = orchestrator.interpret(self.ask_orchestrator, with_role, self.data, repo,
+                                     issue["fase"], config.PHASES)
+        valid, notes = orchestrator.validate(raw, self.data, repo, issue["fase"], set(self.engines))
+        for item in valid:
+            if item["tipo"] == "modelo":
+                for phase in item["fases"]:
+                    issue["modelos"][phase] = item["modelo"]
+                notes.append(f"Modelo de {', '.join(item['fases'])}: {item['modelo']}.")
+            elif item["tipo"] == "pausar":
+                issue["ativa"] = False
+                self.gh.remove_label(repo, issue["number"], config.repo(self.data, repo).get("label", "ckbot"))
+                self.gh.comment(repo, issue["number"], "Pausado. Recoloque a label para retomar.")
+            elif item["tipo"] == "pular" and item.get("fase") in PHASE_ORDER:
+                position = PHASE_ORDER.index(item["fase"])
+                if issue["fase"] == item["fase"] and position + 1 < len(PHASE_ORDER):
+                    issue["fase"] = PHASE_ORDER[position + 1]
+                    notes.append(f"Fase {item['fase']} pulada.")
+        self.store.save(issue)
+        self.store.log(repo, issue["number"], "instrucoes", None, {"validas": valid, "avisos": notes})
+        return notes
+
+    def ask_orchestrator(self, prompt: str) -> str:
+        name = self.data["orquestrador"]
+        model = self.data["modelos"][name]
+        cwd = next(iter(self.data["repos"].values()))["caminho"]
+        return self.engines[model["motor"]].run(prompt, model_spec(name, model), cwd,
+                                                title="ckbot orquestrador")[1]
+
+    def run_phase(self, repo, item, issue, talk, notes, first) -> None:
+        number, phase = item["number"], issue["fase"]
+        cfg = config.repo(self.data, repo)
+        cwd, branch = step.ensure_worktree(cfg, number, item["title"])
+        name, model = step.pick_model(self.data, issue, phase, self.engines)
+        prompt = step.build_prompt(
+            repo=repo, issue_data=item, phase=phase, skill=config.harness(self.data, repo, phase),
+            cwd=cwd, branch=branch, conversation=talk, notes=notes,
+            prints=self.data["prints"]["modo"], first=first,
+        )
+        key = f"{phase}:{name}"
+        try:
+            session, reply = self.engines[model["motor"]].run(
+                prompt, model_spec(name, model), cwd, issue["sessoes"].get(key), f"{repo}#{number} {phase}")
+        except LimitReached:
+            if self.data["claude"].get("ao_bater_limite") == "opencode" and "opencode" in self.engines:
+                issue["modelos"][phase] = next(n for n, m in self.data["modelos"].items() if m["motor"] == "opencode")
+                notes.append("A assinatura do Claude bateu o limite; esta fase passou para o OpenCode.")
+                self.store.save(issue)
+                return self.run_phase(repo, item, issue, talk, notes, first)
+            self.gh.comment(repo, number, "A assinatura do Claude bateu o limite de uso. Volto quando liberar.")
+            issue["aguardando"] = True
+            self.store.save(issue)
+            return None
+        except EngineError as error:
+            self.gh.comment(repo, number, f"O motor falhou nesta fase e parei aqui:\n\n```\n{error}\n```")
+            self.store.log(repo, number, "erro", None, {"erro": str(error)})
+            issue["aguardando"] = True
+            self.store.save(issue)
+            return None
+        header = f"**ckbot** · fase `{phase}` · `{name}`\n\n" + "".join(f"> {n}\n" for n in notes)
+        self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
+        issue["sessoes"][key] = session
+        step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
+        self.store.save(issue)
+        self.store.log(repo, number, "passo", None, {"fase": phase, "modelo": name})
+        return None
+
+    # Review por label
+    def handle_review(self, repo: str, item: dict, label: str) -> None:
+        number = item["number"]
+        if not self.owner_labeled(repo, number, label):
+            return
+        cfg = config.repo(self.data, repo)
+        name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
+        prompt = (
+            f"Você é o ckbot. Revise a PR {repo}#{number} com a skill "
+            f"`{config.harness(self.data, repo, 'review')}`. Depois passe CADA achado (os seus e os "
+            f"que já estiverem na PR, de bot ou de pessoa) pela skill "
+            f"`{config.harness(self.data, repo, 'refutar')}`: corrija só defeito real num caminho que "
+            "roda, refute o resto com evidência e responda cada thread. Não faça merge nem deploy. "
+            "Termine com o relatório de corrigidos e refutados."
+        )
+        try:
+            _, reply = self.engines[model["motor"]].run(prompt, model_spec(name, model), cfg["caminho"],
+                                                       title=f"{repo}#{number} review")
+        except EngineError as error:
+            reply = f"O review falhou:\n\n```\n{error}\n```"
+        self.gh.comment(repo, number, f"**ckbot** · review · `{name}`\n\n{reply}")
+        self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
+        self.store.log(repo, number, "review", None, {"modelo": name})

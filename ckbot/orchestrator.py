@@ -1,0 +1,82 @@
+"""Orquestrador: entende os comentários novos (linguagem natural) e separa instrução para o bot
+(trocar modelo, pausar, pular fase) do que é conversa da tarefa.
+
+O modelo devolve JSON; o código valida tudo (modelo fora da lista, cargo sem permissão).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from . import access
+
+PROMPT = """Você é o orquestrador do ckbot. Leia os comentários abaixo (feitos numa issue do
+GitHub em que um agente está trabalhando) e separe o que é INSTRUÇÃO PARA O BOT do que é
+conversa sobre a tarefa.
+
+Instruções possíveis:
+- trocar o modelo de uma ou mais fases (ex.: "usa o opus na spec", "executa com o deepseek");
+- pausar o bot; retomar; pular uma fase (ex.: "pula o mock").
+
+Modelos disponíveis (use exatamente estes nomes): {models}
+Fases: {phases}
+Fase atual: {phase}
+
+Comentários:
+{comments}
+
+Responda APENAS com JSON:
+{{"instrucoes": [{{"tipo": "modelo", "modelo": "<nome>", "fases": ["<fase>"], "autor": "<login>"}},
+                 {{"tipo": "pausar", "autor": "<login>"}},
+                 {{"tipo": "pular", "fase": "<fase>", "autor": "<login>"}}],
+ "pedido_fora_da_lista": "<modelo pedido que não está na lista, ou vazio>"}}
+Sem instrução nenhuma: {{"instrucoes": [], "pedido_fora_da_lista": ""}}. "fases" vazio = fase atual."""
+
+
+def parse_json(text: str) -> dict:
+    """Aceita JSON puro, cercado por ``` ou com texto em volta."""
+    match = re.search(r"\{.*\}", text or "", re.S)
+    if not match:
+        return {"instrucoes": []}
+    try:
+        return json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return {"instrucoes": []}
+
+
+def validate(raw: dict, data: dict, repo: str, phase: str, available_engines: set[str]) -> tuple[list, list]:
+    """(instruções válidas, avisos). Só vale modelo da lista, com motor ligado, de quem pode."""
+    models = data["modelos"]
+    valid, notes = [], []
+    for item in raw.get("instrucoes") or []:
+        author = (item.get("autor") or "").lower()
+        kind = item.get("tipo")
+        if kind == "modelo":
+            name = item.get("modelo")
+            if not access.can(data, repo, author, "trocar_modelo"):
+                notes.append(f"@{author} não pode trocar o modelo.")
+            elif name not in models:
+                notes.append(f"Não tenho o modelo \"{name}\". Disponíveis: {', '.join(models)}.")
+            elif models[name]["motor"] not in available_engines:
+                notes.append(f"O motor do {name} ({models[name]['motor']}) não está configurado.")
+            else:
+                valid.append({"tipo": "modelo", "modelo": name, "fases": item.get("fases") or [phase]})
+        elif kind in ("pausar", "retomar", "pular"):
+            if access.can(data, repo, author, "aprovar"):
+                valid.append({k: v for k, v in item.items() if k != "autor"})
+            else:
+                notes.append(f"@{author} não pode {kind} o bot.")
+    if raw.get("pedido_fora_da_lista"):
+        notes.append(
+            f"Não tenho o modelo \"{raw['pedido_fora_da_lista']}\". Disponíveis: {', '.join(models)}."
+        )
+    return valid, notes
+
+
+def interpret(run_model, comments: list[dict], data: dict, repo: str, phase: str, phases) -> dict:
+    """`run_model(prompt) -> texto` chama o modelo orquestrador."""
+    lines = "\n".join(f"- @{c['login']} ({c['cargo']}): {c['body']}" for c in comments)
+    prompt = PROMPT.format(models=", ".join(data["modelos"]), phases=", ".join(phases),
+                           phase=phase, comments=lines)
+    return parse_json(run_model(prompt))
