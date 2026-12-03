@@ -55,16 +55,39 @@ def from_bot(data: dict, repo: str, me: str, comment: dict) -> bool:
     return config.role_of(data, repo, me) is None or body.lstrip().startswith(OLD_BOT)
 
 
-def parse_findings(text: str) -> list[dict] | None:
-    """Achados do review: o último objeto JSON `{"achados": [...]}` da resposta (None = não veio)."""
-    start = (text or "").rfind('{"achados"')
-    if start == -1:
-        return None
+FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
+
+
+def _findings_from(raw: str) -> list[dict] | None:
     try:
-        found = json.JSONDecoder().raw_decode(text[start:])[0].get("achados")
+        obj = json.JSONDecoder().raw_decode(raw.strip())[0]
     except (json.JSONDecodeError, AttributeError):
         return None
-    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else None
+    if not isinstance(obj, dict):
+        return None
+    found = obj.get("achados")
+    if not isinstance(found, list):
+        return None
+    return [f for f in found if isinstance(f, dict)]
+
+
+def parse_findings(text: str) -> list[dict] | None:
+    """Achados do último JSON com `achados`, compacto, identado ou cercado por ```."""
+    text = text or ""
+    for block in reversed(FENCE.findall(text)):
+        found = _findings_from(block)
+        if found is not None:
+            return found
+    for match in reversed(list(re.finditer(r'\{\s*"achados"\s*:', text))):
+        found = _findings_from(text[match.start():])
+        if found is not None:
+            return found
+    return None
+
+
+def strip_json_block(text: str) -> str:
+    """Remove blocos ```json do relatório de fallback."""
+    return FENCE.sub("", text or "").strip()
 
 
 def findings_text(findings: list[dict]) -> str:
