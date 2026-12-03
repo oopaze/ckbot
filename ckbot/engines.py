@@ -168,7 +168,8 @@ def build(data: dict, vault) -> dict:
     """Motores configurados: {"opencode": OpenCode, "claude": Claude}."""
     engines = {}
     oc = data["opencode"]
-    engines["opencode"] = OpenCode(oc["url"], oc.get("usuario"), vault.get("opencode_senha"))
+    if oc.get("modo") != "nenhum":  # instalação só com Claude (ex.: assinatura Max, sem OpenCode)
+        engines["opencode"] = OpenCode(oc["url"], oc.get("usuario"), vault.get("opencode_senha"))
     cl = data["claude"]
     if cl.get("modo") in ("assinatura", "api"):
         token = vault.get("claude_token" if cl["modo"] == "assinatura" else "anthropic_api_key")

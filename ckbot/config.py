@@ -83,6 +83,41 @@ DEFAULT = {
 }
 
 
+# Perfis: tudo o que muda de uma instalação para outra vira campo daqui, nunca um fork do código.
+# Um repositório escolhe o perfil (`"perfil"` na config do repo); sem escolha, vale `dev-powers`,
+# que é o comportamento de sempre. `perfis` no config.json sobrescreve campos de um perfil.
+PROFILES = {
+    "dev-powers": {
+        "idioma": "pt-BR",          # língua de tudo que o ckbot escreve no GitHub
+        "fluxo": "fases",           # fases com gates (triagem → … → pronto)
+        "harness": {},              # skills por evento por cima do harness global
+        "merge_por": ["dono"],      # cargos que mandam mergear pela issue
+        "tag_no_merge": True,       # pode gerar tag/release depois do merge
+        "plugin_fluxo": None,       # plugin que traz o preparador do fluxo (nb.py)
+    },
+    "autopilot": {
+        "idioma": "en",
+        "fluxo": "nb",              # fila por impacto, sem gates: prepara, planeja, corrige, babysit
+        "harness": {
+            "triagem": "nb-triage", "peneira": "nb-sieve", "plano": "nb-plan",
+            "execucao": "nb-fix", "review": "nb-review", "refutar": "nb-refute",
+        },
+        "merge_por": ["dono", "dev"],
+        "tag_no_merge": False,
+        "plugin_fluxo": "nb-powers",
+    },
+}
+
+
+def profile(data: dict, repo_name: str) -> dict:
+    """Perfil efetivo do repositório: o padrão, o perfil escolhido e os ajustes do config."""
+    name = data.get("repos", {}).get(repo_name, {}).get("perfil", "dev-powers")
+    out = {"nome": name, **copy.deepcopy(PROFILES["dev-powers"])}
+    out.update(copy.deepcopy(PROFILES.get(name, {})))
+    out.update(copy.deepcopy((data.get("perfis") or {}).get(name, {})))
+    return out
+
+
 def load() -> dict:
     data = copy.deepcopy(DEFAULT)
     if CONFIG_FILE.exists():
@@ -122,6 +157,7 @@ def role_of(data: dict, repo_name: str, login: str) -> str | None:
 
 
 def harness(data: dict, repo_name: str, event: str) -> str:
-    """Skill do evento: a do repositório, se houver, senão a global."""
+    """Skill do evento: a do repositório, a do perfil, a global, nessa ordem."""
     custom = data["repos"].get(repo_name, {}).get("harness", {})
-    return custom.get(event) or data["harness"].get(event) or DEFAULT_HARNESS[event]
+    return (custom.get(event) or profile(data, repo_name)["harness"].get(event)
+            or data["harness"].get(event) or DEFAULT_HARNESS[event])

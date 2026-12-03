@@ -41,8 +41,11 @@ def cmd_setup(args) -> None:
     print("ckbot setup — Enter mantém o valor entre colchetes.\n")
 
     print("1. OpenCode")
-    mode = ask("O OpenCode roda aqui ou online?", data["opencode"]["modo"], ("local", "online"))
-    if mode == "local":
+    mode = ask("O OpenCode roda aqui, online ou nenhum (só Claude)?", data["opencode"]["modo"],
+               ("local", "online", "nenhum"))
+    if mode == "nenhum":
+        data["opencode"] = {**data["opencode"], "modo": "nenhum"}
+    elif mode == "local":
         if not shutil.which("opencode"):
             print("   Não achei o `opencode` nesta máquina; instale antes de rodar o bot.")
         url = ask("   Endereço do `opencode serve`", data["opencode"]["url"]
@@ -56,9 +59,10 @@ def cmd_setup(args) -> None:
         if password:
             vault.put("opencode_senha", password)
     try:
-        engines.OpenCode(data["opencode"]["url"], data["opencode"]["usuario"],
-                         vault.get("opencode_senha")).ping()
-        print("   OpenCode respondeu.")
+        if mode != "nenhum":
+            engines.OpenCode(data["opencode"]["url"], data["opencode"]["usuario"],
+                             vault.get("opencode_senha")).ping()
+            print("   OpenCode respondeu.")
     except Exception as error:  # noqa: BLE001 - só informa no setup
         print(f"   Não consegui falar com o OpenCode agora: {error}")
 
@@ -144,12 +148,15 @@ def cmd_doctor(args) -> int:
                 line(False, f"GitHub: {name} ({error})")
     except GitHubError as error:
         line(False, f"GitHub: {error}")
-    try:
-        engines.OpenCode(data["opencode"]["url"], data["opencode"]["usuario"],
-                         vault.get("opencode_senha")).ping()
-        line(True, f"OpenCode: {data['opencode']['url']}")
-    except Exception as error:  # noqa: BLE001
-        line(False, f"OpenCode: {error}")
+    if data["opencode"]["modo"] == "nenhum":
+        line(True, "OpenCode: desligado (só Claude)")
+    else:
+        try:
+            engines.OpenCode(data["opencode"]["url"], data["opencode"]["usuario"],
+                             vault.get("opencode_senha")).ping()
+            line(True, f"OpenCode: {data['opencode']['url']}")
+        except Exception as error:  # noqa: BLE001
+            line(False, f"OpenCode: {error}")
     mode = data["claude"]["modo"]
     if mode == "nenhum":
         print("--  Claude: desligado")
@@ -210,7 +217,9 @@ def sync_plugins(data: dict) -> None:
         found = plugin_skills(name, spec)
         if found:
             paths.append(str(found))
-    if data["opencode"]["modo"] == "local":
+    if data["opencode"]["modo"] == "nenhum":
+        pass
+    elif data["opencode"]["modo"] == "local":
         current = json.loads(OPENCODE_CONFIG.read_text()) if OPENCODE_CONFIG.exists() else {
             "$schema": "https://opencode.ai/config.json"}
         skills = current.setdefault("skills", {}).setdefault("paths", [])
@@ -262,8 +271,10 @@ def cmd_repo(args) -> None:
     gh = GitHub(vault.get("github_token") or "")
     if args.acao == "add":
         cfg = data["repos"].setdefault(args.nome, {"cargos": {}})
+        if args.perfil and args.perfil not in config.PROFILES and args.perfil not in data.get("perfis", {}):
+            sys.exit(f"perfil desconhecido; disponíveis: {', '.join(config.PROFILES)}")
         for key, value in (("caminho", args.caminho), ("base", args.base), ("label", args.label),
-                           ("review_label", args.review_label)):
+                           ("review_label", args.review_label), ("perfil", args.perfil)):
             if value:
                 cfg[key] = value
         config.save(data)
@@ -585,7 +596,7 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_segredo)
 
     p = sub.add_parser("motor", help="OpenCode, Claude e prints por flag (sem interação)")
-    p.add_argument("--opencode", choices=("local", "online"))
+    p.add_argument("--opencode", choices=("local", "online", "nenhum"))
     p.add_argument("--opencode-url")
     p.add_argument("--opencode-usuario")
     p.add_argument("--claude", choices=("assinatura", "api", "nenhum"))
@@ -600,6 +611,7 @@ def main(argv=None) -> int:
     p.add_argument("--base")
     p.add_argument("--label")
     p.add_argument("--review-label")
+    p.add_argument("--perfil", help="dev-powers (padrão) ou autopilot")
     p.set_defaults(func=cmd_repo)
 
     p = sub.add_parser("cargo", help="cargos (dono, dev, revisor)")

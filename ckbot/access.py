@@ -14,6 +14,8 @@ CAN = {
 
 def can(data: dict, repo: str, login: str, action: str) -> bool:
     role = config.role_of(data, repo, login)
+    if role is not None and action == "merge":  # quem manda mergear é escolha do perfil
+        return role in config.profile(data, repo).get("merge_por", ["dono"])
     return role is not None and action in CAN.get(role, set())
 
 
