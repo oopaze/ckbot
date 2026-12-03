@@ -127,6 +127,30 @@ class GitHub:
             "body": f"{body}\n\n{BOT_MARK}", "commit_id": sha, "path": path, "line": line, "side": "RIGHT",
         })
 
+    def graphql(self, query: str, variables: dict | None = None):
+        payload = self._call("POST", "/graphql", {"query": query, "variables": variables or {}})
+        if payload.get("errors"):
+            raise GitHubError(f"GraphQL: {payload['errors']}")
+        return payload["data"]
+
+    def review_threads(self, repo: str, number: int) -> list[dict]:
+        owner, name = repo.split("/", 1)
+        query = """query($owner:String!,$name:String!,$number:Int!,$after:String){
+          repository(owner:$owner,name:$name){pullRequest(number:$number){
+            reviewThreads(first:100,after:$after){
+              pageInfo{hasNextPage endCursor}
+              nodes{id isResolved comments(first:100){nodes{databaseId body path line
+                author{login} createdAt}}}
+            }}}}"""
+        threads, after = [], None
+        while True:
+            data = self.graphql(query, {"owner": owner, "name": name, "number": number, "after": after})
+            block = data["repository"]["pullRequest"]["reviewThreads"]
+            threads.extend(block["nodes"])
+            if not block["pageInfo"]["hasNextPage"]:
+                return threads
+            after = block["pageInfo"]["endCursor"]
+
     def merge_pr(self, repo: str, number: int, method: str = "merge") -> str:
         """Mergeia a PR e devolve o SHA do merge."""
         return self._call("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": method})["sha"]

@@ -110,6 +110,7 @@ class FakeEngine:
 
     def run(self, prompt, model, cwd, session=None, title="", fresh=False):
         self.prompts.append((prompt, model["id"]))
+        self.cwds = getattr(self, "cwds", []) + [cwd]
         self.sessions = getattr(self, "sessions", []) + [(session, fresh)]
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
@@ -302,6 +303,7 @@ class FooterTest(unittest.TestCase):
 
 @mock.patch("ckbot.step.set_author", lambda cwd, name, email: None)
 @mock.patch("ckbot.step.ensure_worktree", lambda cfg, n, t: ("/tmp/wt", "7-painel-de-clima"))
+@mock.patch("ckbot.step.ensure_pr_worktree", lambda cfg, n, ref, sha: ("/tmp/pr-wt", f"ckbot/pr-{n}"))
 class BotTest(unittest.TestCase):
     def bot(self, gh, engine, d=None):
         return Bot(d or data(), Store(":memory:"), gh, {"opencode": engine}, "ckbot-app")
@@ -498,6 +500,17 @@ class BotTest(unittest.TestCase):
         engine = FakeEngine([])
         self.bot(gh, engine).tick()
         self.assertEqual(engine.prompts, [])  # babysit ainda não roda review nesta task
+
+    def test_review_roda_na_worktree_da_pr(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
+        engine = FakeEngine(['{"achados": []}'])
+        bot = self.bot(gh, engine)
+        with mock.patch("ckbot.step.ensure_pr_worktree", return_value=("/tmp/pr-wt", "ckbot/pr-12")) as wt:
+            bot.tick()
+        wt.assert_called_once()
+        self.assertEqual(engine.cwds, ["/tmp/pr-wt"])
 
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
@@ -722,6 +735,37 @@ class LabelsTest(unittest.TestCase):
         with mock.patch.object(gh, "_call", side_effect=GitHubError("POST x: HTTP 403 b''")):
             with self.assertRaises(GitHubError):
                 gh.create_label("o/r", "ckbot", "5319e7", "liga")
+
+
+class ReviewThreadsTest(unittest.TestCase):
+    def test_review_threads_desembrulha_graphql(self):
+        from ckbot.github import GitHub
+        gh = GitHub("t")
+        payload = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [{"id": "PRRT_1", "isResolved": False,
+                       "comments": {"nodes": [{"databaseId": 900, "body": "x", "path": "a.py",
+                                                "line": 3, "author": {"login": "ana"}}]}}]}}}}}
+        with mock.patch.object(gh, "graphql", return_value=payload["data"]):
+            threads = gh.review_threads(REPO, 12)
+        self.assertEqual(threads[0]["id"], "PRRT_1")
+
+    def test_worktree_suja_aborta_sem_descartar(self):
+        import tempfile
+        from pathlib import Path
+        from ckbot import step
+        def fake_run(cmd, **kwargs):
+            if "status" in cmd:
+                return mock.Mock(stdout=" M x.py", stderr="", returncode=0)
+            return mock.Mock(stdout="", stderr="", returncode=0)
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / ".git" / "info").mkdir(parents=True)
+            (base / ".git" / "info" / "exclude").write_text("")
+            (base / ".ckbot" / "worktrees" / "pr-12").mkdir(parents=True)
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                with self.assertRaises(RuntimeError):
+                    step.ensure_pr_worktree({"caminho": folder}, 12, "x", "abc")
 
 
 class ParserTest(unittest.TestCase):

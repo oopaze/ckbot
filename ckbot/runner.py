@@ -560,6 +560,10 @@ class Bot:
         name, model = step.pick_model(self.data, {"modelos": {}, "esforcos": self.data.get("esforcos", {})},
                                       "review", self.engines)
         engine, spec = self.engines[model["motor"]], model_spec(name, model)
+        pr = self.gh.pr(repo, number)
+        head = pr["head"]
+        with self.git_lock:
+            cwd, branch = step.ensure_pr_worktree(cfg, number, head["ref"], head["sha"])
         last = self.store.last_event(repo, number, ("review_inicio", "review"))
         fell = bool(last and last[0] == "review_inicio")
         # Review de novo na mesma PR: retoma a sessão do último review que terminou (mesmo modelo),
@@ -568,8 +572,8 @@ class Bot:
         # no OpenCode modelo e effort ficam presos à sessão: mudou um dos dois, sessão nova
         reuse = (bool(prev.get("sessao")) and prev.get("motor") == model["motor"] and prev.get("modelo") == name
                  and prev.get("esforco") == model.get("esforco"))
-        session = prev["sessao"] if reuse else engine.start(f"{repo}#{number} review", cfg["caminho"], spec)
-        sha = self.gh.pr(repo, number)["head"]["sha"]
+        session = prev["sessao"] if reuse else engine.start(f"{repo}#{number} review", cwd, spec)
+        sha = head["sha"]
         log.info("%s#%s: review com %s (sessão %s%s)", repo, number, name, session, ", retomada" if reuse else "")
         self.store.log(repo, number, "review_inicio", None, {"modelo": name, "sessao": session})  # o `status` vê
         issue_number = self.store.issue_for_pr(repo, number)  # a issue de onde a PR saiu, se foi o ckbot
@@ -602,15 +606,15 @@ class Bot:
         engine_failed = False
         try:
             try:
-                session, reply = engine.run(prompt, spec, cfg["caminho"], session, f"{repo}#{number} review",
+                session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} review",
                                             fresh=not reuse)
             except EngineError:
                 if not reuse:
                     raise
                 # ponytail: a sessão antiga sumiu (apagada, outro servidor): refaz do zero uma vez
-                session = engine.start(f"{repo}#{number} review", cfg["caminho"], spec)
+                session = engine.start(f"{repo}#{number} review", cwd, spec)
                 who = tag("ck-revisor", session, f"{name}{effort}")
-                session, reply = engine.run(fresh_prompt, spec, cfg["caminho"], session,
+                session, reply = engine.run(fresh_prompt, spec, cwd, session,
                                             f"{repo}#{number} review", fresh=True)
         except EngineError as error:
             engine_failed = True
@@ -620,7 +624,7 @@ class Bot:
         if findings is None and not engine_failed:
             retry = ("Sua resposta não terminou com o bloco JSON de achados. Responda APENAS com "
                      'um bloco ```json contendo {"achados": [...]} e nada depois.')
-            session, retry_reply = engine.run(retry, spec, cfg["caminho"], session,
+            session, retry_reply = engine.run(retry, spec, cwd, session,
                                               f"{repo}#{number} review", fresh=False)
             findings = parse_findings(retry_reply)
             if findings is not None:
@@ -639,8 +643,9 @@ class Bot:
                             "comentado no arquivo. Quem refuta e corrige é o ckbot da issue.")
         self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
         self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name, "motor": model["motor"],
-                                                       "sessao": session, "cwd": cfg["caminho"],
-                                                       "sha": sha, "esforco": model.get("esforco"), "achados": findings})
+                                                       "sessao": session, "cwd": cwd,
+                                                       "sha": sha, "esforco": model.get("esforco"),
+                                                       "achados": findings})
         if issue_number:
             self.gh.comment(repo, issue_number, f"{who} · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])

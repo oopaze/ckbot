@@ -78,6 +78,28 @@ def ensure_worktree(repo_cfg: dict, number: int, title: str) -> tuple[str, str]:
     return str(path), branch
 
 
+def ensure_pr_worktree(repo_cfg: dict, number: int, head_ref: str, head_sha: str) -> tuple[str, str]:
+    """Worktree e branch local da PR; nunca usa o clone base para trabalhar."""
+    base = Path(repo_cfg["caminho"])
+    branch = f"ckbot/pr-{number}"
+    path = base / ".ckbot" / "worktrees" / f"pr-{number}"
+    exclude = base / ".git" / "info" / "exclude"
+    if exclude.parent.exists() and ".ckbot/" not in (exclude.read_text() if exclude.exists() else ""):
+        with exclude.open("a") as handle:  # as worktrees não sujam o git status do clone
+            handle.write("\n.ckbot/\n")
+    subprocess.run(["git", "-C", str(base), "fetch", "-q", "origin"], check=True)
+    if not path.exists():
+        subprocess.run(["git", "-C", str(base), "worktree", "add", "-q", "-B", branch,
+                        str(path), head_sha], check=True)
+    else:
+        dirty = subprocess.run(["git", "-C", str(path), "status", "--porcelain"],
+                               capture_output=True, text=True).stdout.strip()
+        if dirty:
+            raise RuntimeError(f"worktree da PR #{number} tem alteração local; não vou descartar")
+        subprocess.run(["git", "-C", str(path), "checkout", "-q", "-B", branch, head_sha], check=True)
+    return str(path), branch
+
+
 def set_author(cwd: str, name: str, email: str) -> None:
     """Autor dos commits desta worktree (config só dela): quem pediu o passo, não o dono do token."""
     subprocess.run(["git", "-C", cwd, "config", "extensions.worktreeConfig", "true"], check=True)
