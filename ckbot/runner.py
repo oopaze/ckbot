@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 
-from . import access, config, orchestrator, step
+from . import access, config, orchestrator, step, update
 from .engines import EngineError, LimitReached
 
 log = logging.getLogger("ckbot")
@@ -31,9 +31,19 @@ class Bot:
             except Exception:  # noqa: BLE001 - um repositório com erro não para os outros
                 log.exception("falha no repositório %s", repo)
 
-    def run_forever(self) -> None:
+    def run_forever(self, plugin_paths=()) -> None:
+        every = self.data.get("atualizar_a_cada_minutos", 10) * 60
+        started_at = update.head(update.ROOT)
+        last_update = time.monotonic()
         while True:
             self.tick()
+            # entre uma volta e outra (nunca no meio de um passo): versão nova de plugin ou do
+            # ckbot; outro comando (ex.: `ckbot comentarios`) também pode ter atualizado o clone
+            if update.enabled(self.data) and time.monotonic() - last_update >= every:
+                last_update = time.monotonic()
+                update.ensure_latest(self.data, list(plugin_paths))
+                if update.head(update.ROOT) != started_at:
+                    update.restart()
             time.sleep(self.data.get("intervalo_segundos", 60))
 
     def repo_tick(self, repo: str) -> None:

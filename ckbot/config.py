@@ -60,6 +60,8 @@ DEFAULT = {
     "prints": {"modo": "repositorio"},
     "orquestrador": "deepseek-v4.1-flash",
     "intervalo_segundos": 60,
+    "auto_update": True,
+    "atualizar_a_cada_minutos": 10,
     "paralelo": 1,
     "repos": {},
     "modelos": DEFAULT_MODELS,

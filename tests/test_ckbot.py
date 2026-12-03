@@ -165,6 +165,60 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(models["sonnet"]["fases"], ["spec"])  # o que foi gravado vale
 
 
+class ServiceAndUpdateTest(unittest.TestCase):
+    def test_unit_do_systemd(self):
+        from ckbot import cli
+        text = cli.unit_text("opencode-v2.service")
+        self.assertIn("After=network-online.target opencode-v2.service", text)
+        self.assertIn("Restart=always", text)
+        self.assertIn(" run\n", text)
+
+    def fake_git(self, outputs):
+        """`_git` falso: `outputs` mapeia o subcomando para stdout (lista = em sequência)."""
+        calls = []
+
+        def run(path, *args, timeout=20):
+            calls.append(args)
+            value = outputs.get(args[0], "")
+            out = value.pop(0) if isinstance(value, list) else value
+            return mock.Mock(stdout=out, stderr="", returncode=0)
+
+        return run, calls
+
+    def test_nao_mexe_em_clone_com_alteracao(self):
+        from pathlib import Path
+        from ckbot import update
+        run, calls = self.fake_git({"status": " M ckbot/cli.py"})
+        with mock.patch.object(update, "_git", run), mock.patch.object(Path, "exists", lambda self: True):
+            self.assertFalse(update.update_repo(Path("/x")))
+        self.assertFalse(any(a[0] in ("pull", "checkout", "fetch") for a in calls))
+
+    def test_tag_mais_nova_por_numero(self):
+        from pathlib import Path
+        from ckbot import update
+        listing = "a\trefs/tags/v0.9.0\nb\trefs/tags/v0.10.0\nc\trefs/tags/outra"
+        run, _ = self.fake_git({"ls-remote": listing})
+        with mock.patch.object(update, "_git", run):
+            self.assertEqual(update.latest_tag(Path("/x")), "v0.10.0")
+
+    def test_vai_para_a_versao_nova(self):
+        from pathlib import Path
+        from ckbot import update
+        run, calls = self.fake_git({
+            "status": "", "rev-parse": ["aaa", "bbb"],
+            "ls-remote": "x\trefs/tags/v0.2.0", "describe": "v0.1.0",
+        })
+        with mock.patch.object(update, "_git", run), mock.patch.object(Path, "exists", lambda self: True):
+            self.assertTrue(update.update_repo(Path("/x")))
+        self.assertIn(("checkout", "-q", "v0.2.0"), calls)
+
+    def test_desliga_por_variavel(self):
+        from ckbot import update
+        with mock.patch.dict("os.environ", {"CKBOT_NO_UPDATE": "1"}):
+            self.assertFalse(update.enabled({"auto_update": True}))
+        self.assertFalse(update.enabled({"auto_update": False}))
+
+
 class FooterTest(unittest.TestCase):
     def test_rodape(self):
         self.assertEqual(step.parse_footer("texto" + FOOTER_WAIT),

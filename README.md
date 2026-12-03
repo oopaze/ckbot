@@ -37,11 +37,30 @@ git clone https://github.com/oopaze/ckbot.git && cd ckbot
 pip install -e .
 ckbot setup     # OpenCode (aqui ou online), Claude (assinatura, API ou nenhum), GitHub, plugins, prints
 ckbot doctor    # testa tudo
-ckbot run       # vigia (rode com systemd); `ckbot run --uma-vez` para testar
+ckbot servico instalar --depois-de opencode-v2.service   # sobe com o servidor e volta se cair
 ```
 
 Configuração em `~/.config/ckbot/config.json`; segredos (senha do OpenCode, token do Claude,
 token do GitHub) em `~/.config/ckbot/secrets.json` com permissão `0600`, nunca no config.
+
+Para testar sem serviço: `ckbot run --uma-vez`. Logs do serviço: `journalctl -u ckbot -f`.
+
+## Atualização automática (por versão)
+
+Antes de **todo** comando, o ckbot confere a versão mais nova:
+
+- do próprio ckbot e de cada plugin baixado por git (ex.: dev-powers);
+- repositório com tags `vX.Y.Z` vai para a tag mais nova; sem tags, segue a branch padrão;
+- se o ckbot mudou, o comando roda de novo já com o código novo;
+- o `ckbot run` também confere a cada 10 min (`atualizar_a_cada_minutos`), sempre entre uma
+  volta e outra, nunca no meio de um passo;
+- clone com alteração local não é tocado (só avisa).
+
+`ckbot versao` mostra o que está instalado. Desligar: `CKBOT_NO_UPDATE=1` ou
+`"auto_update": false` no config.
+
+**Publicar uma versão:** subir `version` no `pyproject.toml` e em `ckbot/__init__.py`, commitar e
+`git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 ## Comandos
 

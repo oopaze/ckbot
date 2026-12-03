@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, engines, runner, vault
+from . import config, engines, runner, update, vault
 from .github import GitHub, GitHubError
 from .store import Store
 
@@ -187,6 +187,20 @@ def plugin_skills(name: str, spec: dict) -> Path | None:
     return skills if skills.exists() else path
 
 
+def plugin_repos(data: dict) -> list[Path]:
+    """Clones git dos plugins (os que o ckbot baixou e pode atualizar)."""
+    return [PLUGIN_DIR / name for name, spec in data["plugins"].items()
+            if spec["origem"] == "git" and (PLUGIN_DIR / name / ".git").exists()]
+
+
+def cmd_versao(args) -> None:
+    data = config.load()
+    print(f"ckbot       {update.version(update.ROOT)}")
+    for path in plugin_repos(data):
+        print(f"{path.name:11} {update.version(path)}")
+    print(f"auto-update {'ligado' if update.enabled(data) else 'desligado'}")
+
+
 def sync_plugins(data: dict) -> None:
     """Mesma lista de skills nos dois motores (mais a skill de protocolo do ckbot)."""
     paths = [str(OWN_SKILLS)]
@@ -348,6 +362,57 @@ def cmd_motor(args) -> None:
                      indent=2, ensure_ascii=False))
 
 
+UNIT_FILE = Path("/etc/systemd/system/ckbot.service")
+UNIT = """[Unit]
+Description=ckbot (issues do GitHub no ciclo do dev-powers)
+After=network-online.target {depois}
+Wants=network-online.target
+
+[Service]
+User={usuario}
+Environment=HOME={home}
+ExecStart={ckbot} run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def unit_text(after: str | None) -> str:
+    import getpass as gp
+    return UNIT.format(
+        depois=after or "", usuario=gp.getuser(), home=Path.home(),
+        ckbot=shutil.which("ckbot") or f"{sys.executable} -m ckbot.cli",
+    )
+
+
+def cmd_servico(args) -> None:
+    """Liga o `ckbot run` no systemd: sobe com o servidor e volta sozinho se cair."""
+    if not shutil.which("systemctl"):
+        sys.exit("Este comando é para Linux com systemd (o servidor do OpenCode).")
+    if args.acao == "status":
+        subprocess.run(["systemctl", "status", "ckbot", "--no-pager"])
+        return
+    if args.acao == "remover":
+        subprocess.run(["systemctl", "disable", "--now", "ckbot"])
+        UNIT_FILE.unlink(missing_ok=True)
+        subprocess.run(["systemctl", "daemon-reload"])
+        print("Serviço removido.")
+        return
+    text = unit_text(args.depois_de)
+    try:
+        UNIT_FILE.write_text(text)
+    except PermissionError:
+        print(f"Sem permissão para gravar {UNIT_FILE}. Rode como root ou grave este conteúdo lá:\n")
+        print(text)
+        return
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "enable", "--now", "ckbot"], check=True)
+    print("Serviço ckbot ligado: sobe junto com o servidor. Logs: journalctl -u ckbot -f")
+
+
 # execução
 def make_bot(data: dict) -> runner.Bot:
     gh = GitHub(vault.get("github_token") or "")
@@ -360,7 +425,7 @@ def cmd_run(args) -> None:
     if args.uma_vez:
         bot.tick()
     else:
-        bot.run_forever()
+        bot.run_forever(plugin_repos(config.load()))
 
 
 def cmd_status(args) -> None:
@@ -466,6 +531,12 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_run)
 
     sub.add_parser("status", help="issues acompanhadas").set_defaults(func=cmd_status)
+    sub.add_parser("versao", help="versão do ckbot e dos plugins").set_defaults(func=cmd_versao)
+
+    p = sub.add_parser("servico", help="liga o `ckbot run` no systemd (sobe com o servidor)")
+    p.add_argument("acao", choices=("instalar", "remover", "status"))
+    p.add_argument("--depois-de", help="serviço que precisa subir antes (ex.: opencode-v2.service)")
+    p.set_defaults(func=cmd_servico)
 
     p = sub.add_parser("comentarios", help="comentários novos de uma issue (para o motor)")
     p.add_argument("repo")
@@ -473,6 +544,8 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_comentarios)
 
     args = parser.parse_args(argv)
+    # todo comando: plugins e o próprio ckbot na versão mais nova antes de rodar
+    update.ensure_latest(config.load(), plugin_repos(config.load()))
     return args.func(args) or 0
 
 

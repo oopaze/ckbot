@@ -1,0 +1,95 @@
+"""Atualização por versão do ckbot e dos plugins, antes de todo comando.
+
+- Repositório com tags `vX.Y.Z`: vai para a tag mais nova (é a "versão").
+- Repositório sem tags (ex.: plugin que não versiona): segue a branch padrão (`pull --ff-only`).
+- Clone com alteração local nunca é tocado: só avisa.
+- Se o próprio ckbot mudou, o comando roda de novo com o código novo (`os.execv`).
+
+Desligar: `CKBOT_NO_UPDATE=1` ou `"auto_update": false` no config.
+Só funciona na instalação por clone (`pip install -e .`), que é a do README.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+log = logging.getLogger("ckbot")
+ROOT = Path(__file__).resolve().parent.parent
+TAG = re.compile(r"refs/tags/(v(\d+)\.(\d+)\.(\d+))$")
+
+
+def _git(path: Path, *args: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 1, "", "timeout")
+
+
+def latest_tag(path: Path) -> str | None:
+    """Tag `vX.Y.Z` mais nova no remoto (por número, não por ordem alfabética)."""
+    done = _git(path, "ls-remote", "--tags", "--refs", "origin", timeout=10)
+    if done.returncode:
+        return None
+    found = [m for m in (TAG.search(line) for line in done.stdout.splitlines()) if m]
+    if not found:
+        return None
+    return max(found, key=lambda m: tuple(int(g) for g in m.groups()[1:])).group(1)
+
+
+def head(path: Path) -> str:
+    return _git(path, "rev-parse", "HEAD").stdout.strip()
+
+
+def version(path: Path) -> str:
+    """Tag do HEAD, ou o commit curto quando não está numa tag."""
+    tag = _git(path, "describe", "--tags", "--exact-match", "HEAD").stdout.strip()
+    return tag or head(path)[:7] or "?"
+
+
+def update_repo(path: Path) -> bool:
+    """Leva o clone para a versão mais nova. True se mudou."""
+    if not (path / ".git").exists():
+        return False
+    if _git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+        log.warning("atualização pulada em %s: há alterações locais", path)
+        return False
+    before = head(path)
+    tag = latest_tag(path)
+    if tag:
+        if version(path) == tag:
+            return False
+        if _git(path, "fetch", "-q", "--tags", "origin").returncode or \
+                _git(path, "checkout", "-q", tag).returncode:
+            log.warning("não consegui ir para %s em %s", tag, path)
+            return False
+    elif _git(path, "pull", "--ff-only", "-q").returncode:
+        return False
+    return head(path) != before
+
+
+def enabled(data: dict) -> bool:
+    return data.get("auto_update", True) and not os.environ.get("CKBOT_NO_UPDATE")
+
+
+def ensure_latest(data: dict, plugin_paths: list[Path]) -> None:
+    """Antes de qualquer comando: plugins e o próprio ckbot na versão mais nova."""
+    if os.environ.pop("CKBOT_JUST_UPDATED", None) or not enabled(data):
+        return
+    for path in plugin_paths:
+        if update_repo(path):
+            print(f"[ckbot] plugin atualizado: {path.name} -> {version(path)}", file=sys.stderr)
+    if update_repo(ROOT):
+        print(f"[ckbot] atualizado para {version(ROOT)}; rodando o comando de novo.", file=sys.stderr)
+        restart()
+
+
+def restart() -> None:
+    """Troca o processo pelo mesmo comando com o código novo (sem checar de novo na partida)."""
+    os.environ["CKBOT_JUST_UPDATED"] = "1"
+    os.execv(sys.executable, [sys.executable, "-m", "ckbot.cli", *sys.argv[1:]])
