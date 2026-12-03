@@ -24,7 +24,7 @@ DOING = {
     "spec": "escrevendo a spec",
     "plano": "escrevendo o plano",
     "execucao": "implementando o plano",
-    "validacao": "validando com prints",
+    "validacao": "validando: o review da PR primeiro, depois testes e prints",
 }
 
 
@@ -196,6 +196,15 @@ class Bot:
             first = issue["ultimo_comentario"] == 0 and issue["fase"] == "triagem"
             issue["ativa"] = True
             self.store.log(repo, number, "ativada")
+        if issue["fase"] == "validacao" and issue.get("pr") and self.review_pending(repo, issue["pr"]):
+            # a validação abre pelo review: espera ele acabar (sem ler comentários, que ficam para depois)
+            if not self.store.logged(repo, number, "esperando_review", {"pr": issue["pr"]}):
+                self.gh.comment(repo, number, f"**ckbot** · a validação espera o review da PR #{issue['pr']} "
+                                "terminar: o resultado dele abre a mensagem do Gate 2.")
+                self.store.log(repo, number, "esperando_review", None, {"pr": issue["pr"]})
+            self.store.save(issue)
+            log.info("%s#%s: esperando o review da PR #%s para validar", repo, number, issue["pr"])
+            return
         talk = self.conversation(repo, self.gh.comments(repo, number, issue["ultimo_comentario"]))
         with_role = [c for c in talk if c["cargo"]]
         if talk:
@@ -214,7 +223,10 @@ class Bot:
             log.info("%s#%s: pronta, nada a fazer", repo, number)
             self.store.save(issue)
             return
-        self.run_phase(repo, item, issue, talk, notes, first)
+        review = None
+        if issue["fase"] == "validacao" and issue.get("pr"):
+            review = self.last_review(repo, issue["pr"])
+        self.run_phase(repo, item, issue, talk, notes, first, review)
 
     def apply_instructions(self, repo: str, issue: dict, with_role: list[dict]) -> list[str]:
         if not with_role:
@@ -251,6 +263,18 @@ class Bot:
         self.store.save(issue)
         self.store.log(repo, issue["number"], "instrucoes", None, {"validas": valid, "avisos": notes})
         return notes
+
+    def review_pending(self, repo: str, pr: int) -> bool:
+        """Review da PR na fila (label ainda lá) ou rodando."""
+        if ("review", repo, pr) in self.busy():
+            return True
+        label = config.repo(self.data, repo).get("review_label", "ckbot:review")
+        return any(i["number"] == pr for i in self.gh.labeled(repo, label))
+
+    def last_review(self, repo: str, pr: int) -> tuple[int, str] | None:
+        """Último relatório de review do ckbot na PR."""
+        found = [c["body"] for c in self.gh.comments(repo, pr) if "**ckbot** · review ·" in (c["body"] or "")]
+        return (pr, found[-1].replace(BOT_MARK, "").strip()) if found else None
 
     def request_review(self, repo: str, number: int, issue: dict) -> None:
         """PR nova da issue: coloca a label de review uma vez (o review roda na volta seguinte)."""
@@ -303,7 +327,7 @@ class Bot:
         return self.engines[model["motor"]].run(prompt, model_spec(name, model), cwd,
                                                 title="ckbot orquestrador")[1]
 
-    def run_phase(self, repo, item, issue, talk, notes, first) -> None:
+    def run_phase(self, repo, item, issue, talk, notes, first, review=None) -> None:
         number, phase = item["number"], issue["fase"]
         cfg = config.repo(self.data, repo)
         with self.git_lock:
@@ -313,7 +337,7 @@ class Bot:
         prompt = step.build_prompt(
             repo=repo, issue_data=item, phase=phase, skill=skill,
             cwd=cwd, branch=branch, conversation=talk, notes=notes,
-            prints=self.data["prints"]["modo"], first=first,
+            prints=self.data["prints"]["modo"], first=first, review=review,
         )
         key = f"{phase}:{name}"
         log.info("%s#%s: rodando fase %s com %s", repo, number, phase, name)
@@ -331,7 +355,7 @@ class Bot:
                 issue["modelos"][phase] = next(n for n, m in self.data["modelos"].items() if m["motor"] == "opencode")
                 notes.append("A assinatura do Claude bateu o limite; esta fase passou para o OpenCode.")
                 self.store.save(issue)
-                return self.run_phase(repo, item, issue, talk, notes, first)
+                return self.run_phase(repo, item, issue, talk, notes, first, review)
             log.warning("%s#%s: assinatura do Claude no limite", repo, number)
             self.gh.comment(repo, number, "A assinatura do Claude bateu o limite de uso. Volto quando liberar.")
             issue["aguardando"] = True

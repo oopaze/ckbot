@@ -449,6 +449,27 @@ class BotTest(unittest.TestCase):
         self.bot(FakeGitHub(issues=[pr], events=[labeled("ckbot-app", "ckbot:review")]), review).tick()
         self.assertEqual(review.sessions, [None])  # e a label do próprio bot vale
 
+    def test_validacao_espera_o_review_e_abre_por_ele(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine(["Gate 2?" + FOOTER_WAIT])
+        bot = self.bot(gh, engine)
+        issue = bot.store.issue(REPO, 7)
+        issue.update(ativa=True, fase="validacao", pr=12)
+        bot.store.save(issue)
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        with mock.patch.object(bot, "handle_review"):  # review na fila, ainda não rodou
+            gh.issues = [ISSUE, pr]
+            bot.tick()
+            bot.tick()
+        self.assertEqual(engine.prompts, [])
+        self.assertEqual(sum("espera o review da PR #12" in b for b in gh.posted), 1)  # avisa uma vez
+        gh.issues = [ISSUE]  # review acabou: tirou a label e comentou na PR
+        gh.comments_.append(comment(9, "ana", "**ckbot** · review · `opus` · sessão `s`\n\n2 corrigidos, 1 refutado.\n\n<!-- ckbot-bot -->"))
+        bot.tick()
+        prompt = engine.prompts[0][0]
+        self.assertIn("2 corrigidos, 1 refutado.", prompt)
+        self.assertIn("o destaque é o REVIEW", prompt)
+
     def test_proxima_tag(self):
         from ckbot.runner import next_tag
         self.assertEqual(next_tag(["v1.2.9", "v1.10.0", "x"]), "v1.10.1")

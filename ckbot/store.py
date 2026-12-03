@@ -96,6 +96,13 @@ class Store:
             rows = self.db.execute("select repo, number from issues where ativa = 1").fetchall()
             return [self.issue(row["repo"], row["number"]) for row in rows]
 
+    def logged(self, repo: str, number: int, evento: str, detalhe=None) -> bool:
+        with self.lock:
+            return self.db.execute(
+                "select 1 from log where repo = ? and number = ? and evento = ? and detalhe is ?",
+                (repo, number, evento, None if detalhe is None else json.dumps(detalhe, ensure_ascii=False)),
+            ).fetchone() is not None
+
     def log(self, repo: str, number: int, evento: str, quem: str | None = None, detalhe=None):
         with self.lock:
             self.db.execute(
