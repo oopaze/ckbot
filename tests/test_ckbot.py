@@ -604,6 +604,14 @@ class BotTest(unittest.TestCase):
         gh, bot = self.merge_flow("ana", reply, "Sigo." + FOOTER_WAIT)
         self.assertTrue(any('Ainda não sei fazer isto: \"apaga a branch\"' in b for b in gh.posted))
 
+    def test_versao_nova_nao_comeca_passo_novo(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine([])
+        bot = self.bot(gh, engine)
+        bot.draining = True
+        bot.tick()
+        self.assertEqual(engine.prompts, [])  # espera reiniciar com o código novo
+
     def test_proxima_tag(self):
         from ckbot.runner import next_tag
         self.assertEqual(next_tag(["v1.2.9", "v1.10.0", "x"]), "v1.10.1")

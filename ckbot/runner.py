@@ -97,7 +97,8 @@ class Bot:
         self.me = me.lower()
         self.running: dict[tuple, threading.Thread] = {}  # um passo por issue/PR de cada vez
         self.git_lock = threading.Lock()
-        self.authors: dict[str, tuple[str, str]] = {}  # `git worktree add` no mesmo clone não pode ser simultâneo
+        self.authors: dict[str, tuple[str, str]] = {}
+        self.draining = False  # versão nova esperando: não começa passo novo até os atuais acabarem  # `git worktree add` no mesmo clone não pode ser simultâneo
 
     # Volta completa
     def tick(self, wait: bool = True) -> None:
@@ -120,6 +121,9 @@ class Bot:
         busy = self.busy()
         if key in busy:
             log.info("%s#%s: passo ainda rodando", key[1], key[2])
+            return
+        if self.draining:
+            log.info("%s#%s: versão nova do ckbot esperando; começo depois de reiniciar", key[1], key[2])
             return
         limit = int(self.data.get("paralelo", 0) or 0)
         if limit:
@@ -147,15 +151,27 @@ class Bot:
         started_at = update.head(update.ROOT)
         last_update = time.monotonic()
         while True:
-            self.tick(wait=False)
-            # entre uma volta e outra e só sem passo rodando: versão nova de plugin ou do
-            # ckbot; outro comando (ex.: `ckbot comentarios`) também pode ter atualizado o clone
-            if (update.enabled(self.data) and time.monotonic() - last_update >= every
-                    and not self.busy()):
-                last_update = time.monotonic()
-                update.ensure_latest(self.data, list(plugin_paths))
+            if update.enabled(self.data) and not self.draining:
+                # outro comando (ex.: `ckbot comentarios`) pode ter atualizado o clone: o processo
+                # no ar ficou velho. Senão, a cada `every`, olha se saiu tag nova.
+                changed = update.head(update.ROOT) != started_at
+                if not changed and time.monotonic() - last_update >= every:
+                    last_update = time.monotonic()
+                    latest = update.latest_tag(update.ROOT)
+                    changed = bool(latest) and latest != update.version(update.ROOT)
+                    if not changed and not self.busy():
+                        update.ensure_latest(self.data, list(plugin_paths))  # só plugins, se for o caso
+                if changed:
+                    self.draining = True
+                    log.info("versão nova do ckbot: não começo passo novo; reinicio quando os %s rodando acabarem",
+                             len(self.busy()))
+            if self.draining and not self.busy():
+                log.info("reiniciando com a versão nova")
+                update.ensure_latest(self.data, list(plugin_paths))  # baixa e reinicia se o ckbot mudou
                 if update.head(update.ROOT) != started_at:
-                    update.restart()
+                    update.restart()  # o clone já estava na versão nova (outro comando atualizou)
+                self.draining = False  # nada mudou (ex.: clone com alteração local): segue na versão atual
+            self.tick(wait=False)
             time.sleep(self.data.get("intervalo_segundos", 60))
 
     def repo_tick(self, repo: str) -> None:
