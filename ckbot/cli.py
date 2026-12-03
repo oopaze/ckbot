@@ -252,14 +252,7 @@ def cmd_plugin(args) -> None:
 
 
 # configuração
-def bot_labels(cfg: dict) -> list[tuple[str, str, str]]:
-    """Labels que o ckbot usa num repositório: (nome, cor, descrição)."""
-    return [
-        (cfg.get("label", "ckbot"), "5319e7", "Liga o ckbot nesta issue (só o dono)"),
-        (cfg.get("review_label", "ckbot:review"), "1d76db", "ckbot revisa esta PR (dono ou dev)"),
-        ("ckbot:aguardando", "fbca04", "ckbot esperando resposta"),
-        (cfg.get("babysit_label", "ckbot:babysit"), "0e8a16", "ckbot acompanha esta PR (dono/dev)"),
-    ] + [(f"ckbot:{phase}", "c5def5", f"ckbot na fase {phase}") for phase in config.PHASES]
+bot_labels = config.bot_labels  # compatibilidade com quem importa daqui
 
 
 def cmd_repo(args) -> None:
@@ -275,7 +268,7 @@ def cmd_repo(args) -> None:
                 cfg[key] = value
         config.save(data)
         if gh.token:
-            created = [name for name, color, text in bot_labels(cfg)
+            created = [name for name, color, text in config.bot_labels(cfg)
                        if gh.create_label(args.nome, name, color, text)]
             print(f"labels criadas em {args.nome}: {', '.join(created) or 'nenhuma (já existiam)'}")
         else:
@@ -286,7 +279,7 @@ def cmd_repo(args) -> None:
             sys.exit(f"{args.nome} não está configurado")
         config.save(data)
         if gh.token:
-            for name, _, _ in bot_labels(cfg):
+            for name, _, _ in config.bot_labels(cfg):
                 gh.delete_label(args.nome, name)
             print(f"{args.nome} removido; labels do ckbot apagadas do repositório")
     for name, cfg in data["repos"].items():

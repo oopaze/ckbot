@@ -52,6 +52,13 @@ class FakeGitHub:
     def remove_label(self, repo, number, label):
         self.removed.append(label)
 
+    def create_label(self, repo, name, color, description):
+        self.labels = getattr(self, "labels", set())
+        if name in self.labels:
+            return False
+        self.labels.add(name)
+        return True
+
     pulls = []
     merged, tagged = [], []
 
@@ -312,6 +319,13 @@ class FooterTest(unittest.TestCase):
 class BotTest(unittest.TestCase):
     def bot(self, gh, engine, d=None):
         return Bot(d or data(), Store(":memory:"), gh, {"opencode": engine}, "ckbot-app")
+
+    def test_repo_tick_cria_as_labels_que_faltam(self):
+        gh = FakeGitHub()
+        self.bot(gh, FakeEngine([])).tick()
+        self.assertIn("ckbot", gh.labels)
+        self.assertIn("ckbot:review", gh.labels)
+        self.assertIn("ckbot:babysit", gh.labels)
 
     def test_label_de_quem_nao_e_dono_e_removida(self):
         gh = FakeGitHub(issues=[ISSUE], events=[labeled("bia")])
