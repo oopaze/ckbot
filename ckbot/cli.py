@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, engines, runner, update, vault
+from . import config, engines, runner, step, update, vault
 from .github import GitHub, GitHubError
 from .store import Store
 
@@ -502,14 +502,43 @@ def cmd_sessoes(args) -> None:
 
 
 def cmd_status(args) -> None:
-    store = Store()
+    data, store = config.load(), Store()
+    # motores ligados, sem abrir conexão: basta para saber que modelo cada fase usaria
+    engines = {"opencode"} | ({"claude"} if data["claude"].get("modo") in ("assinatura", "api") else set())
     rows = store.db.execute("select * from issues order by atualizada desc").fetchall()
+    print("Issues")
     for row in rows:
         issue = store.issue(row["repo"], row["number"])
         state = "ativa" if issue["ativa"] else "pausada"
         waiting = "aguardando resposta" if issue["aguardando"] else "trabalhando"
-        print(f"{row['repo']}#{row['number']}  {state}  fase={issue['fase']}  {waiting}  "
-              f"modelos={json.dumps(issue['modelos'], ensure_ascii=False)}")
+        line = f"  {row['repo']}#{row['number']}  {state}  fase={issue['fase']}  {waiting}"
+        if issue["fase"] != "pronto":
+            try:
+                name, model = step.pick_model(data, issue, issue["fase"], engines)
+                line += f"  modelo={name}" + (f" ({model['esforco']})" if model.get("esforco") else "")
+            except RuntimeError:
+                line += "  modelo=nenhum com motor ligado"
+        if issue.get("pr"):
+            line += f"  pr=#{issue['pr']}"
+        if issue["modelos"]:
+            line += f"  pedidos na issue={json.dumps(issue['modelos'], ensure_ascii=False)}"
+        print(line)
+    # último evento de review de cada PR (início sem fim = rodando)
+    reviews = store.db.execute(
+        """select repo, number, evento, quando, detalhe from log l
+           where evento in ('review_inicio', 'review') and quando = (
+             select max(quando) from log where repo = l.repo and number = l.number
+               and evento in ('review_inicio', 'review'))
+           order by quando desc limit 15""").fetchall()
+    print("Reviews")
+    if not reviews:
+        print("  nenhum ainda")
+    for row in reviews:
+        info = json.loads(row["detalhe"] or "{}")
+        when = time.strftime("%d/%m %H:%M", time.localtime(row["quando"]))
+        state = f"revisando desde {when}" if row["evento"] == "review_inicio" else f"revisado em {when}"
+        extra = f"  sessão={info['sessao']}" if info.get("sessao") else ""
+        print(f"  {row['repo']}#{row['number']}  {state}  modelo={info.get('modelo')}{extra}")
 
 
 def cmd_comentarios(args) -> None:

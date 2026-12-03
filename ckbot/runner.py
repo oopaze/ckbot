@@ -388,6 +388,7 @@ class Bot:
         cfg = config.repo(self.data, repo)
         name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
         log.info("%s#%s: review com %s", repo, number, name)
+        self.store.log(repo, number, "review_inicio", None, {"modelo": name})  # o `ckbot status` vê rodando
         self.gh.comment(repo, number, f"**ckbot** · começando o review com `{name}`: reviso a PR e passo "
                         f"cada achado pelo refutar. Aviso aqui a cada {self.data.get('feedback_minutos', 5)} min.")
         prompt = (
