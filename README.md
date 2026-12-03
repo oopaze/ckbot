@@ -119,6 +119,54 @@ As labels do ckbot são criadas sozinhas na primeira volta do `ckbot run` (e tam
 `ckbot repo add <dono/repo>`). O status aparece em `ckbot status` e a sessão do fixer em
 `ckbot sessoes <dono/repo#n>`.
 
+## Perfis
+
+Um ckbot só para usos diferentes: o que muda de uma instalação para outra é campo de perfil, nunca
+uma cópia do código. Cada repositório escolhe o seu (`ckbot repo add dono/repo --perfil autopilot`);
+sem escolha vale `dev-powers`, o comportamento de sempre. `perfis` no `config.json` ajusta campos.
+
+| Campo | `dev-powers` (padrão) | `autopilot` |
+|---|---|---|
+| `idioma` | pt-BR | en (comentários do ckbot e instrução de idioma aos modelos) |
+| `fluxo` | `fases`: triagem → … → pronto, com gates | `nb`: fila por impacto do plugin nb-powers, sem gates |
+| `harness` | skills do dev-powers | `nb-triage`, `nb-sieve`, `nb-plan`, `nb-fix`, `nb-review`, `nb-refute` |
+| `merge_por` | dono | dono e dev |
+| `tag_no_merge` | sim | não (só merge; nunca tag, release ou deploy) |
+| `plugin_fluxo` | — | `nb-powers` (traz o `scripts/nb.py`) |
+
+### Fluxo `nb` (perfil `autopilot`)
+
+- Label `nb: solve` numa issue (dono ou dev): prepara e resolve aquela issue.
+- Label `nb: batch` numa issue cujo corpo traz `search: label:P0` (busca do GitHub) ou
+  `numbers: 12, 13`; sem nada, todas as abertas. O ckbot posta a ordem por impacto e as propostas
+  para fechar (não fecha nada sozinho).
+- Preparo: `nb.py` (fetch, lotes, ingest, unidades) + uma sessão por lote com a skill e o
+  modelo/effort que o `nb.py routes` manda.
+- Cada unidade: `nb-plan` quando a rota pede, `nb-fix` numa worktree, e a PR ganha `ckbot:babysit`:
+  o loop de review é o babysit. Limpo → `nb: reviewed`, comentário "Done… reply merge it" na issue.
+- "merge it" de dono ou dev (na issue ou na PR) mergeia a PR da unidade; labels `status: …` das PRs
+  são atualizadas a cada 10 voltas pelo `nb.py prs --apply`.
+
+### Instalar com o perfil `autopilot` (ex.: só Claude, sem OpenCode)
+
+```bash
+gh auth login && gh auth setup-git          # o nb.py usa o gh; o git clona o plugin privado
+pip install -e .                            # neste clone do ckbot
+ckbot setup                                 # OpenCode: nenhum · Claude: assinatura
+ckbot plugin remove dev-powers              # se a conta não acessa o dev-powers
+ckbot plugin add nb-powers --git <dono>/nb-powers
+ckbot repo add <dono>/<repo> --caminho /srv/<repo> --perfil autopilot
+ckbot cargo add <login-do-dono> dono --repo <dono>/<repo>
+ckbot modelo add sonnet --motor claude --esforco high --fases triagem,execucao,review
+ckbot modelo add opus --motor claude --esforco medium --fases brainstorm,spec
+ckbot orquestrador sonnet
+ckbot paralelo 3 --reserva-review 1
+ckbot servico
+```
+
+O babysit escolhe o fixer pelo modelo da fase `execucao` e o revisor pela fase `review`: deixe o
+`sonnet` nessas fases no perfil `autopilot`.
+
 ## Testes
 
 ```bash
