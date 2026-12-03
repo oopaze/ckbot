@@ -272,9 +272,14 @@ class Bot:
                 issue["ativa"] = False
                 self.gh.remove_label(repo, issue["number"], config.repo(self.data, repo).get("label", "ckbot"))
                 self.gh.comment(repo, issue["number"], f"{tag('ck-vigia')} · Pausado. Recoloque a label para retomar.")
-            elif item["tipo"] == "merge":
+            elif item["tipo"] == "fechar":
+                self.gh.comment(repo, issue["number"], f"{tag('ck-vigia')} · fechando a issue, como pedido.")
+                self.gh.close_issue(repo, issue["number"])
+                issue["ativa"] = False  # fechada: o vigia para de olhar
+                self.store.log(repo, issue["number"], "fechada")
+            elif item["tipo"] in ("merge", "release"):
                 self.store.save(issue)
-                if self.merge_and_tag(repo, issue["number"], item["tag"]):  # troca as labels para pronto
+                if self.merge_and_tag(repo, issue["number"], item["tag"], merge=item["tipo"] == "merge"):
                     step.apply_footer(self.gh, repo, issue["number"], issue,
                                       {"fase": "pronto", "proxima": None, "aguardando": False})
             elif item["tipo"] == "pular" and item.get("fase") in PHASE_ORDER:
@@ -314,22 +319,36 @@ class Bot:
                         "nela: o review roda numa sessão nova, sem o contexto desta issue.")
         log.info("%s#%s: review pedido na PR #%s", repo, number, pr["number"])
 
-    def merge_and_tag(self, repo: str, number: int, tag: str) -> bool:
-        """Merge da PR da issue e, se pedido, tag e release; comenta cada passo na issue."""
+    def merge_and_tag(self, repo: str, number: int, tag: str, merge: bool = True) -> bool:
+        """Merge da PR da issue (se `merge`) e, se pedido, tag e release; comenta cada passo na issue.
+        PR já mergeada: pula o merge e a tag sai do commit do merge."""
         say = lambda text: self.gh.comment(repo, number, f"🤖 **ck-release** · {text}")  # noqa: E731 (`tag` aqui é a versão)
         pr = self.gh.pr_for_issue(repo, number)
-        if pr is None:
-            say(f"não achei PR aberta desta issue (branch `{number}-...`). Nada mergeado.")
+        if pr is not None and not merge:
+            say(f"a PR #{pr['number']} ainda está aberta: peça o merge antes (ou \"mergeia e gera a tag\").")
             return False
-        say(f"mergeando a PR #{pr['number']} (`{pr['head']['ref']}` → `{pr['base']['ref']}`)...")
-        log.info("%s#%s: mergeando a PR #%s", repo, number, pr["number"])
-        try:
-            sha = self.gh.merge_pr(repo, pr["number"], config.repo(self.data, repo).get("merge_metodo", "merge"))
-        except Exception as error:  # noqa: BLE001 - conflito, check falhando, revisão pendente
-            say(f"o GitHub recusou o merge da PR #{pr['number']}:\n\n```\n{error}\n```")
-            return False
-        say(f"PR #{pr['number']} mergeada (`{sha[:7]}`).")
-        self.store.log(repo, number, "merge", None, {"pr": pr["number"], "sha": sha})
+        if pr is not None:
+            say(f"mergeando a PR #{pr['number']} (`{pr['head']['ref']}` → `{pr['base']['ref']}`)...")
+            log.info("%s#%s: mergeando a PR #%s", repo, number, pr["number"])
+            try:
+                sha = self.gh.merge_pr(repo, pr["number"], config.repo(self.data, repo).get("merge_metodo", "merge"))
+            except Exception as error:  # noqa: BLE001 - conflito, check falhando, revisão pendente
+                say(f"o GitHub recusou o merge da PR #{pr['number']}:\n\n```\n{error}\n```")
+                return False
+            say(f"PR #{pr['number']} mergeada (`{sha[:7]}`).")
+            self.store.log(repo, number, "merge", None, {"pr": pr["number"], "sha": sha})
+        else:
+            done = self.gh.merged_pr_for_issue(repo, number)
+            if done is not None:
+                sha = done["merge_commit_sha"]
+                say(f"a PR #{done['number']} já está mergeada (`{sha[:7]}`)" + ("; sigo para a tag." if tag else "."))
+            elif merge:
+                say(f"não achei PR aberta nem mergeada desta issue (branch `{number}-...`). Nada mergeado.")
+                return False
+            else:
+                base = config.repo(self.data, repo).get("base", "main")
+                sha = self.gh.branch_sha(repo, base)
+                say(f"esta issue não tem PR: a tag sai do topo da `{base}` (`{sha[:7]}`).")
         if not tag:
             return True
         if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
@@ -339,7 +358,7 @@ class Bot:
             self.gh.create_tag(repo, tag, sha)
             link = self.gh.create_release(repo, tag)
         except Exception as error:  # noqa: BLE001 - tag que já existe, token sem permissão
-            say(f"o merge entrou, mas a tag `{tag}` falhou:\n\n```\n{error}\n```")
+            say(f"a tag `{tag}` falhou:\n\n```\n{error}\n```")
             return True
         say(f"tag `{tag}` e release criadas: {link}")
         self.store.log(repo, number, "tag", None, {"tag": tag, "sha": sha})

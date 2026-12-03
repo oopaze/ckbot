@@ -77,6 +77,17 @@ class FakeGitHub:
     def pr(self, repo, number):
         return {"head": {"sha": "headsha"}}
 
+    merged_prs, closed = [], []
+
+    def merged_pr_for_issue(self, repo, number):
+        return next((p for p in self.merged_prs if p["head"]["ref"].startswith(f"{number}-")), None)
+
+    def branch_sha(self, repo, branch):
+        return "mainsha1234"
+
+    def close_issue(self, repo, number):
+        self.closed = self.closed + [number]
+
     def review_comment(self, repo, number, sha, path, line, body):
         if path == "fora/do/diff.py":
             raise RuntimeError("HTTP 422")
@@ -567,6 +578,31 @@ class BotTest(unittest.TestCase):
         self.assertIn("Pedido-por: @bia", engine.prompts[-1][0])
         self.assertIn("Ckbot: ck-triador · sessão sessao-1", engine.prompts[-1][0])
         self.assertIn("commits no nome de @bia", gh.posted[-2])
+
+    def test_release_depois_do_merge_usa_a_pr_mergeada(self):
+        gh, bot = self.merge_flow("ana", '{"instrucoes": [{"tipo": "release", "tag": "", "autor": "ana"}]}',
+                                  "Sigo." + FOOTER_WAIT)
+        self.assertEqual(gh.tagged, [])  # a PR #12 ainda está aberta: pede o merge antes
+        self.assertTrue(any("ainda está aberta" in b for b in gh.posted))
+        gh.pulls = []
+        gh.merged_prs = [{"number": 12, "head": {"ref": "7-painel-de-clima"}, "merge_commit_sha": "merge999abc"}]
+        engine = bot.engines["opencode"]
+        engine.replies.append('{"instrucoes": [{"tipo": "release", "tag": "", "autor": "ana"}]}')
+        gh.comments_.append(comment(6, "ana", "agora gera a release"))
+        bot.tick()
+        self.assertEqual(gh.merged, [])
+        self.assertEqual(gh.tagged, [("v0.1.11", "merge999abc")])
+        self.assertTrue(any("já está mergeada" in b for b in gh.posted))
+
+    def test_dono_manda_fechar_a_issue(self):
+        gh, bot = self.merge_flow("ana", '{"instrucoes": [{"tipo": "fechar", "autor": "ana"}]}')
+        self.assertEqual(gh.closed, [7])
+        self.assertFalse(bot.store.issue(REPO, 7)["ativa"])
+
+    def test_pedido_que_o_bot_nao_sabe_vira_aviso(self):
+        reply = '{"instrucoes": [], "pedido_desconhecido": "apaga a branch"}'
+        gh, bot = self.merge_flow("ana", reply, "Sigo." + FOOTER_WAIT)
+        self.assertTrue(any('Ainda não sei fazer isto: \"apaga a branch\"' in b for b in gh.posted))
 
     def test_proxima_tag(self):
         from ckbot.runner import next_tag

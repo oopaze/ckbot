@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ckbot"
-version = "0.6.0"
+version = "0.6.1"
 description = "Ciclo de desenvolvimento (brainstorm, spec, plano, execução, validação) a partir das issues do GitHub, com OpenCode e Claude Code."
 requires-python = ">=3.11"
 dependencies = []

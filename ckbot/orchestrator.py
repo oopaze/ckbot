@@ -23,7 +23,11 @@ Instruções possíveis:
 - pausar o bot; retomar; pular uma fase (ex.: "pula o mock");
 - mergear a PR da issue, com ou sem tag (ex.: "pode mergear", "mergeia e gera a tag",
   "mergeia e tagueia v1.4.0"). "tag": a versão pedida, "proxima" se pediu tag sem dizer qual,
-  vazio se não pediu tag.
+  vazio se não pediu tag;
+- gerar tag/release SEM pedir merge (ex.: "gera a release", "tagueia v1.4.0"): tipo "release";
+- fechar a issue (ex.: "pode fechar", "fecha a issue"): tipo "fechar".
+Pedido ao bot que não é nenhum destes (ex.: "abre outra issue", "apaga a branch") vai em
+"pedido_desconhecido", para o bot avisar que não sabe fazer.
 
 Modelos disponíveis (use exatamente estes nomes): {models}
 Fases: {phases}
@@ -37,9 +41,12 @@ Responda APENAS com JSON:
                  {{"tipo": "esforco", "esforco": "<effort>", "fases": ["<fase>"], "autor": "<login>"}},
                  {{"tipo": "pausar", "autor": "<login>"}},
                  {{"tipo": "pular", "fase": "<fase>", "autor": "<login>"}},
-                 {{"tipo": "merge", "tag": "<vX.Y.Z, proxima ou vazio>", "autor": "<login>"}}],
- "pedido_fora_da_lista": "<modelo pedido que não está na lista, ou vazio>"}}
-Sem instrução nenhuma: {{"instrucoes": [], "pedido_fora_da_lista": ""}}. "fases" vazio = fase atual."""
+                 {{"tipo": "merge", "tag": "<vX.Y.Z, proxima ou vazio>", "autor": "<login>"}},
+                 {{"tipo": "release", "tag": "<vX.Y.Z ou proxima>", "autor": "<login>"}},
+                 {{"tipo": "fechar", "autor": "<login>"}}],
+ "pedido_fora_da_lista": "<modelo pedido que não está na lista, ou vazio>",
+ "pedido_desconhecido": "<pedido ao bot que ele não sabe fazer, ou vazio>"}}
+Sem instrução nenhuma: {{"instrucoes": [], "pedido_fora_da_lista": "", "pedido_desconhecido": ""}}. "fases" vazio = fase atual."""
 
 
 def parse_json(text: str) -> dict:
@@ -84,16 +91,24 @@ def validate(raw: dict, data: dict, repo: str, phase: str, available_engines: se
                 notes.append(f"Effort \"{effort}\" não existe; use low, medium, high, xhigh ou max.")
             else:
                 valid.append({"tipo": "esforco", "esforco": effort, "fases": item.get("fases") or [phase]})
-        elif kind == "merge":
+        elif kind in ("merge", "release"):
             if access.can(data, repo, author, "merge"):
-                valid.append({"tipo": "merge", "tag": (item.get("tag") or "").strip()})
+                tag = (item.get("tag") or "").strip() or ("proxima" if kind == "release" else "")
+                valid.append({"tipo": kind, "tag": tag})
             else:
-                notes.append(f"@{author}: só o dono manda o ckbot mergear.")
+                notes.append(f"@{author}: só o dono manda o ckbot {'mergear' if kind == 'merge' else 'gerar release'}.")
+        elif kind == "fechar":
+            if access.can(data, repo, author, "merge"):
+                valid.append({"tipo": "fechar"})
+            else:
+                notes.append(f"@{author}: só o dono manda o ckbot fechar a issue.")
         elif kind in ("pausar", "retomar", "pular"):
             if access.can(data, repo, author, "aprovar"):
                 valid.append({k: v for k, v in item.items() if k != "autor"})
             else:
                 notes.append(f"@{author} não pode {kind} o bot.")
+    if raw.get("pedido_desconhecido"):
+        notes.append(f"Ainda não sei fazer isto: \"{raw['pedido_desconhecido']}\".")
     if raw.get("pedido_fora_da_lista"):
         notes.append(
             f"Não tenho o modelo \"{raw['pedido_fora_da_lista']}\". Disponíveis: {', '.join(models)}."

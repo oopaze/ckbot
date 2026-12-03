@@ -105,6 +105,19 @@ class GitHub:
                 return pr
         return None
 
+    def merged_pr_for_issue(self, repo: str, number: int) -> dict | None:
+        """PR já mergeada da issue (a mais recente)."""
+        for pr in self._pages(f"/repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}):
+            if pr["head"]["ref"].startswith(f"{number}-") and pr.get("merged_at"):
+                return pr
+        return None
+
+    def branch_sha(self, repo: str, branch: str) -> str:
+        return self._call("GET", f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}")["commit"]["sha"]
+
+    def close_issue(self, repo: str, number: int) -> None:
+        self._call("PATCH", f"/repos/{repo}/issues/{number}", {"state": "closed", "state_reason": "completed"})
+
     def pr(self, repo: str, number: int) -> dict:
         return self._call("GET", f"/repos/{repo}/pulls/{number}")
 
