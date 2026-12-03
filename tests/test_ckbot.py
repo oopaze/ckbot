@@ -71,6 +71,15 @@ class FakeGitHub:
     def create_release(self, repo, tag):
         return f"https://github.com/{repo}/releases/tag/{tag}"
 
+    def pr(self, repo, number):
+        return {"head": {"sha": "headsha"}}
+
+    def review_comment(self, repo, number, sha, path, line, body):
+        if path == "fora/do/diff.py":
+            raise RuntimeError("HTTP 422")
+        self.inline = getattr(self, "inline", []) + [(path, line, body)]
+        return f"https://x/{path}#{line}"
+
 
 class FakeEngine:
     def __init__(self, replies):
@@ -395,7 +404,7 @@ class BotTest(unittest.TestCase):
         self.bot(gh, engine).tick()
         prompt = engine.prompts[0][0]
         self.assertIn("revisar-pr", prompt)
-        self.assertIn("Só comente", prompt)  # o review não refuta nem corrige
+        self.assertIn("Só revise", prompt)  # o review não refuta nem corrige
         self.assertNotIn("refutar-achados", prompt)
         self.assertIn("ckbot:review", gh.removed)
 
@@ -475,6 +484,47 @@ class BotTest(unittest.TestCase):
         self.assertIn("2 corrigidos, 1 refutado.", prompt)
         self.assertIn("o destaque é o REVIEW", prompt)
         self.assertIn("refutar-achados", prompt)  # quem refuta e corrige é a sessão da issue
+
+    def test_achados_saem_separados_no_arquivo(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
+        reply = ('Revisei.\n{"achados": ['
+                 '{"severidade": "alta", "arquivo": "a.py", "linha": 3, "titulo": "None quebra", "detalhe": "x"},'
+                 '{"severidade": "baixa", "arquivo": "b.py", "linha": 9, "titulo": "nome", "detalhe": "y"},'
+                 '{"severidade": "media", "arquivo": "fora/do/diff.py", "linha": 1, "titulo": "z", "detalhe": "w"}]}')
+        bot = self.bot(gh, FakeEngine([reply]))
+        bot.tick()
+        self.assertEqual([(p, l) for p, l, _ in gh.inline], [("a.py", 3), ("b.py", 9)])  # um por achado
+        self.assertTrue(any(b.startswith("`fora/do/diff.py:1`") for b in gh.posted))  # fora do diff: solto, com o caminho
+        self.assertIn("3 achado(s)", gh.posted[-1])
+        self.assertNotIn("None quebra", gh.posted[-1])  # o resumo não junta os achados
+        stored = bot.store.last_log(REPO, 12, "review")["achados"]
+        self.assertEqual(stored[0]["url"], "https://x/a.py#3")
+
+    def test_reserva_de_vaga_para_review(self):
+        d = data()
+        d["paralelo"], d["reserva"] = 2, {"review": 1, "issue": 0}
+        other = {**ISSUE, "number": 8}
+        pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        bot = self.bot(FakeGitHub(issues=[ISSUE, other, pr], events=[labeled("ana"), labeled("ana", "ckbot:review")]),
+                       FakeEngine(["ok" + FOOTER_WAIT, '{"achados": []}']), d)
+        with mock.patch.object(threading.Thread, "is_alive", return_value=True):
+            bot.tick(wait=False)  # tudo "ainda roda": a 2ª issue não pega a vaga do review
+        for t in bot.running.values():
+            t.join()
+        self.assertEqual(sorted(k[0] for k in bot.running), ["issue", "review"])
+
+    def test_validacao_usa_os_achados_guardados(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine(["Gate 2?" + FOOTER_WAIT])
+        bot = self.bot(gh, engine)
+        issue = bot.store.issue(REPO, 7)
+        issue.update(ativa=True, fase="validacao", pr=12)
+        bot.store.save(issue)
+        bot.store.log(REPO, 12, "review", None, {"achados": [
+            {"severidade": "alta", "arquivo": "a.py", "linha": 3, "titulo": "None quebra", "detalhe": "x", "url": "u"}]})
+        bot.tick()
+        self.assertIn("[alta] a.py:3 — None quebra: x (u)", engine.prompts[0][0])
 
     def test_proxima_tag(self):
         from ckbot.runner import next_tag

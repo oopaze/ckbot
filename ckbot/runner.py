@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -41,6 +42,25 @@ def from_bot(data: dict, repo: str, me: str, comment: dict) -> bool:
         return False
     # conta só do bot: tudo dela é do bot; conta de gente (token pessoal): só o que tem cara de bot
     return config.role_of(data, repo, me) is None or body.lstrip().startswith(OLD_BOT)
+
+
+def parse_findings(text: str) -> list[dict] | None:
+    """Achados do review: o último objeto JSON `{"achados": [...]}` da resposta (None = não veio)."""
+    start = (text or "").rfind('{"achados"')
+    if start == -1:
+        return None
+    try:
+        found = json.JSONDecoder().raw_decode(text[start:])[0].get("achados")
+    except (json.JSONDecodeError, AttributeError):
+        return None
+    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else None
+
+
+def findings_text(findings: list[dict]) -> str:
+    return "\n".join(
+        f"- [{f.get('severidade', '?')}] {f.get('arquivo', '?')}:{f.get('linha', '?')} — "
+        f"{f.get('titulo', '')}: {f.get('detalhe', '')} ({f.get('url', 'sem link')})" for f in findings
+    ) or "(nenhum achado)"
 
 
 def next_tag(tags: list[str]) -> str:
@@ -90,9 +110,15 @@ class Bot:
             log.info("%s#%s: passo ainda rodando", key[1], key[2])
             return
         limit = int(self.data.get("paralelo", 0) or 0)
-        if limit and len(busy) >= limit:
-            log.info("%s#%s: limite de %s em paralelo; fica para a próxima volta", key[1], key[2], limit)
-            return
+        if limit:
+            # vagas guardadas para o outro tipo (issue x review) que ele ainda não está usando
+            other = "review" if key[0] == "issue" else "issue"
+            held = max(0, int((self.data.get("reserva") or {}).get(other, 0))
+                       - sum(1 for k in busy if k[0] == other))
+            if len(busy) + held >= limit:
+                log.info("%s#%s: limite de %s em paralelo (%s guardada(s) para %s); fica para a próxima volta",
+                         key[1], key[2], limit, held, other)
+                return
 
         def guarded():
             try:
@@ -252,9 +278,12 @@ class Bot:
         return any(i["number"] == pr for i in self.gh.labeled(repo, label))
 
     def last_review(self, repo: str, pr: int) -> tuple[int, str, str] | None:
-        """Último relatório de review do ckbot na PR."""
-        found = [c["body"] for c in self.gh.comments(repo, pr) if "**ckbot** · review ·" in (c["body"] or "")]
+        """Achados do último review da PR (os guardados; review antigo: o relatório na PR)."""
         refute = config.harness(self.data, repo, "refutar")
+        stored = self.store.last_log(repo, pr, "review")
+        if stored and stored.get("achados") is not None:
+            return pr, findings_text(stored["achados"]), refute
+        found = [c["body"] for c in self.gh.comments(repo, pr) if "**ckbot** · review ·" in (c["body"] or "")]
         return (pr, found[-1].replace(BOT_MARK, "").strip(), refute) if found else None
 
     def request_review(self, repo: str, number: int, issue: dict) -> None:
@@ -361,6 +390,17 @@ class Bot:
         return None
 
     # Review por label
+    def post_findings(self, repo: str, number: int, findings: list[dict]) -> None:
+        """Um comentário por achado, preso ao arquivo e à linha; fora do diff, comentário solto com o caminho."""
+        sha = self.gh.pr(repo, number)["head"]["sha"]
+        for f in findings:
+            where = f"`{f.get('arquivo', '?')}:{f.get('linha', '?')}`"
+            body = f"**ckbot** · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
+            try:
+                f["url"] = self.gh.review_comment(repo, number, sha, f["arquivo"], int(f["linha"]), body)
+            except Exception:  # noqa: BLE001 - linha fora do diff, arquivo que não existe
+                f["url"] = (self.gh.comment(repo, number, f"{where} · {body}") or {}).get("html_url")
+
     def handle_review(self, repo: str, item: dict, label: str) -> None:
         number = item["number"]
         if not self.owner_labeled(repo, number, label, "review"):
@@ -377,10 +417,14 @@ class Bot:
                             "nova. O relatório sai na PR.")
         prompt = (
             f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
-            f"`{config.harness(self.data, repo, 'review')}` e comente na PR TODOS os achados, cada um "
-            "com severidade e arquivo:linha. Só comente: não corrija nada, não refute, não faça "
-            "commit, merge nem deploy (quem refuta e corrige é o ckbot da issue, em outra sessão). "
-            "Termine com a lista de achados por severidade."
+            f"`{config.harness(self.data, repo, 'review')}`. Só revise: não corrija nada, não refute, "
+            "não faça commit, merge nem deploy, e não comente na PR você mesmo (o ckbot posta cada "
+            "achado separado, no arquivo e na linha; quem refuta e corrige é o ckbot da issue). "
+            "Termine a resposta com TODOS os achados neste JSON, um item por achado:\n"
+            '{"achados": [{"severidade": "alta|media|baixa", "arquivo": "<caminho no repo>", '
+            '"linha": <linha no arquivo novo>, "titulo": "<uma linha>", "detalhe": "<o problema, '
+            'o cenário que quebra e a sugestão>"}]}\n'
+            'Sem achados: {"achados": []}.'
         )
         session = None
         try:
@@ -389,10 +433,22 @@ class Bot:
                 prompt, model_spec(name, model), cfg["caminho"], None, f"{repo}#{number} review")
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
-        self.gh.comment(repo, number, f"**ckbot** · review · `{name}` · sessão `{session}`\n\n{reply}")
+        header = f"**ckbot** · review · `{name}` · sessão `{session}`"
+        findings = parse_findings(reply)
+        if findings is None:  # o modelo não devolveu o JSON: posta a resposta inteira
+            self.gh.comment(repo, number, f"{header}\n\n{reply}")
+        else:
+            self.post_findings(repo, number, findings)
+            counts = {}
+            for f in findings:
+                counts[f.get("severidade", "?")] = counts.get(f.get("severidade", "?"), 0) + 1
+            summary = ", ".join(f"{n} {sev}" for sev, n in counts.items()) or "nenhum"
+            self.gh.comment(repo, number, f"{header}\n\n{len(findings)} achado(s) ({summary}), cada um "
+                            "comentado no arquivo. Quem refuta e corrige é o ckbot da issue.")
         self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
         self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name, "motor": model["motor"],
-                                                       "sessao": session, "cwd": cfg["caminho"]})
+                                                       "sessao": session, "cwd": cfg["caminho"],
+                                                       "achados": findings})
         if issue_number:
             self.gh.comment(repo, issue_number, f"**ckbot** · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])

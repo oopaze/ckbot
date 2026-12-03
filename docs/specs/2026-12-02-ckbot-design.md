@@ -72,6 +72,7 @@ GitHub (issues, comentários, labels, PRs)
   meio de uma fase abre sessão nova com o resumo da anterior.
 - **Workspace:** uma worktree por issue (`<repo>/.ckbot/worktrees/<n>-<slug>`), branch
   `{n}-{slug}`. Issues correm em paralelo até o limite configurado (`ckbot paralelo N`; padrão 0 = sem limite).
+  Dentro do limite, `--reserva-review` e `--reserva-issue` guardam vagas para cada tipo.
   Cada passo avisa na issue ao começar (fase, modelo, skill, branch) e responde com o resultado
   ao terminar. O review avisa na PR e na issue de onde ela saiu, ao começar e ao terminar.
 
@@ -103,7 +104,7 @@ Bug pula mock e vai de triagem para `dev-triagem-de-bug`; padrão conhecido usa
 | Label | Quem pode | Efeito |
 |---|---|---|
 | `ckbot` | dono | Liga o bot na issue. Tirar pausa; recolocar retoma de onde parou |
-| `ckbot:review` | dono ou dev | Na PR: roda `revisar-pr` numa sessão nova, que só comenta os achados com severidade. Quem passa cada um pelo `refutar-achados` e corrige o real é o ckbot da issue, na validação |
+| `ckbot:review` | dono ou dev | Na PR: roda `revisar-pr` numa sessão nova, que só comenta os achados com severidade. O modelo devolve os achados em JSON e o bot posta **cada um num comentário próprio**, preso ao arquivo e à linha (fora do diff: comentário solto com `arquivo:linha`), mais um resumo com a contagem. Quem passa cada um pelo `refutar-achados` e corrige o real é o ckbot da issue, na validação |
 | `ckbot:*` de fase | só o bot | Estado da issue |
 
 O GitHub não deixa restringir quem coloca label, então a trava é do bot: ele confere no

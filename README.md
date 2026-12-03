@@ -73,6 +73,7 @@ ckbot cargo add seu-login dono --repo dono/repo      # dono | dev | revisor
 ckbot modelo add opus --motor claude --esforco high --fases brainstorm,spec,review
 ckbot orquestrador sonnet                             # quem entende os comentários
 ckbot paralelo 3                                      # issues ao mesmo tempo (0 = sem limite, o padrão)
+ckbot paralelo 5 --reserva-review 1 --reserva-issue 2 # vagas sempre guardadas para cada tipo
 ckbot intervalo 30                                    # segundos entre uma olhada no GitHub e outra (padrão 60)
 ckbot sessoes dono/repo#7                             # sessão de cada passo e o comando para retomar
 ckbot plugin add superpowers --git obra/superpowers  # ou --path /pasta ou --marketplace

@@ -339,12 +339,20 @@ def cmd_orquestrador(args) -> None:
 
 def cmd_paralelo(args) -> None:
     data = config.load()
+    reserve = data.setdefault("reserva", {"review": 0, "issue": 0})
     if args.limite is not None:
         if args.limite < 0:
             sys.exit("o limite é 0 (sem limite) ou mais")
         data["paralelo"] = args.limite
+    for kind, value in (("review", args.reserva_review), ("issue", args.reserva_issue)):
+        if value is not None:
+            reserve[kind] = max(0, value)
+    if data["paralelo"] and reserve["review"] + reserve["issue"] > data["paralelo"]:
+        sys.exit("as reservas somadas passam do limite: ninguém rodaria")
+    if args.limite is not None or args.reserva_review is not None or args.reserva_issue is not None:
         config.save(data)
-    print(f"paralelo: {data['paralelo'] or 'sem limite'}")
+    print(f"paralelo: {data['paralelo'] or 'sem limite'} · guardadas: {reserve['review']} para review, "
+          f"{reserve['issue']} para issue")
 
 
 def cmd_intervalo(args) -> None:
@@ -610,6 +618,8 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("paralelo", help="quantas issues/PRs ao mesmo tempo (0 = sem limite)")
     p.add_argument("limite", nargs="?", type=int)
+    p.add_argument("--reserva-review", type=int, help="vagas sempre guardadas para review")
+    p.add_argument("--reserva-issue", type=int, help="vagas sempre guardadas para issue")
     p.set_defaults(func=cmd_paralelo)
 
     p = sub.add_parser("intervalo", help="segundos entre uma olhada no GitHub e outra (padrão 60)")

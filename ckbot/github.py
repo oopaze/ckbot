@@ -102,6 +102,15 @@ class GitHub:
                 return pr
         return None
 
+    def pr(self, repo: str, number: int) -> dict:
+        return self._call("GET", f"/repos/{repo}/pulls/{number}")
+
+    def review_comment(self, repo: str, number: int, sha: str, path: str, line: int, body: str) -> str:
+        """Comentário preso a arquivo e linha da PR; devolve o link."""
+        return self._call("POST", f"/repos/{repo}/pulls/{number}/comments", {
+            "body": f"{body}\n\n{BOT_MARK}", "commit_id": sha, "path": path, "line": line, "side": "RIGHT",
+        })["html_url"]
+
     def merge_pr(self, repo: str, number: int, method: str = "merge") -> str:
         """Mergeia a PR e devolve o SHA do merge."""
         return self._call("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": method})["sha"]

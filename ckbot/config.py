@@ -63,6 +63,7 @@ DEFAULT = {
     "auto_update": True,
     "atualizar_a_cada_minutos": 10,
     "paralelo": 0,  # issues/PRs ao mesmo tempo; 0 = sem limite
+    "reserva": {"review": 0, "issue": 0},  # vagas do paralelo sempre guardadas para cada tipo
     "repos": {},
     "modelos": DEFAULT_MODELS,
     "plugins": {"dev-powers": {"origem": "git", "alvo": "oopaze/dev-powers"}},
