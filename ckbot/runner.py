@@ -494,21 +494,25 @@ class Bot:
         engine, spec = self.engines[model["motor"]], model_spec(name, model)
         last = self.store.last_event(repo, number, ("review_inicio", "review"))
         fell = bool(last and last[0] == "review_inicio")
-        # sessão sempre nova, criada antes de rodar: review cru, sem herdar nada de quem escreveu a PR
-        session = engine.start(f"{repo}#{number} review", cfg["caminho"], spec)
-        log.info("%s#%s: review com %s (sessão %s)", repo, number, name, session)
+        # Review de novo na mesma PR: retoma a sessão do último review que terminou (mesmo modelo),
+        # que já leu a PR e só olha o que mudou. A sessão continua separada da issue: review cru.
+        prev = self.store.last_log(repo, number, "review") or {}
+        reuse = bool(prev.get("sessao")) and prev.get("motor") == model["motor"] and prev.get("modelo") == name
+        session = prev["sessao"] if reuse else engine.start(f"{repo}#{number} review", cfg["caminho"], spec)
+        sha = self.gh.pr(repo, number)["head"]["sha"]
+        log.info("%s#%s: review com %s (sessão %s%s)", repo, number, name, session, ", retomada" if reuse else "")
         self.store.log(repo, number, "review_inicio", None, {"modelo": name, "sessao": session})  # o `status` vê
         issue_number = self.store.issue_for_pr(repo, number)  # a issue de onde a PR saiu, se foi o ckbot
         effort = f" ({model['esforco']})" if model.get("esforco") else ""
         who = tag("ck-revisor", session, f"{name}{effort}")
-        again = "caí no meio do review anterior e estou recomeçando numa sessão nova. " if fell else ""
+        again = ("continuando na sessão do review anterior, só no que mudou. " if reuse else
+                 "caí no meio do review anterior e estou recomeçando numa sessão nova. " if fell else "")
         self.gh.comment(repo, number, f"{who} · {again}revisando a PR: comento aqui cada achado no arquivo; "
                         "quem refuta e corrige é o ckbot da issue.")
         if issue_number:
             self.gh.comment(repo, issue_number, f"{who} · {again}revisando a PR #{number}. Os achados saem na PR.")
-        prompt = (
-            f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
-            f"`{config.harness(self.data, repo, 'review')}`. Só revise: não corrija nada, não refute, "
+        rules = (
+            "Só revise: não corrija nada, não refute, "
             "não faça commit, merge nem deploy, e não comente na PR você mesmo (o ckbot posta cada "
             "achado separado, no arquivo e na linha; quem refuta e corrige é o ckbot da issue). "
             "Termine a resposta com TODOS os achados neste JSON, um item por achado:\n"
@@ -517,8 +521,26 @@ class Bot:
             'o cenário que quebra e a sugestão>"}]}\n'
             'Sem achados: {"achados": []}.'
         )
+        fresh_prompt = (f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
+                        f"`{config.harness(self.data, repo, 'review')}`. " + rules)
+        since = f"o commit `{prev['sha']}`" if prev.get("sha") else "o seu último review"
+        prompt = fresh_prompt if not reuse else (
+            f"A PR {repo}#{number} recebeu commits novos desde {since}. Atualize a branch da PR e "
+            "revise só o que mudou desde então (o resto você já revisou nesta sessão). Não repita "
+            "achados do review anterior: devolva só os novos. " + rules
+        )
         try:
-            session, reply = engine.run(prompt, spec, cfg["caminho"], session, f"{repo}#{number} review", fresh=True)
+            try:
+                session, reply = engine.run(prompt, spec, cfg["caminho"], session, f"{repo}#{number} review",
+                                            fresh=not reuse)
+            except EngineError:
+                if not reuse:
+                    raise
+                # ponytail: a sessão antiga sumiu (apagada, outro servidor): refaz do zero uma vez
+                session = engine.start(f"{repo}#{number} review", cfg["caminho"], spec)
+                who = tag("ck-revisor", session, f"{name}{effort}")
+                session, reply = engine.run(fresh_prompt, spec, cfg["caminho"], session,
+                                            f"{repo}#{number} review", fresh=True)
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
         header = f"{who} · review"
@@ -536,7 +558,7 @@ class Bot:
         self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
         self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name, "motor": model["motor"],
                                                        "sessao": session, "cwd": cfg["caminho"],
-                                                       "achados": findings})
+                                                       "sha": sha, "achados": findings})
         if issue_number:
             self.gh.comment(repo, issue_number, f"{who} · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])

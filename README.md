@@ -98,7 +98,7 @@ na volta ele avisa ("caí no meio da fase X") e retoma na mesma sessão. Os comm
 no nome de quem pediu (quem ativou a issue ou o último dono/dev que comentou), com as linhas
 `Ckbot: <etiqueta> · sessão <id> · <modelo>` e `Pedido-por: @login` no fim da mensagem.
 
-5. Em PR, a label `ckbot:review` roda o review numa sessão nova, que só comenta os achados na PR.
+5. Em PR, a label `ckbot:review` roda o review numa sessão separada da issue, que só comenta os achados na PR. Recolocar a label retoma a sessão do review anterior da PR e revisa só o que mudou.
    Na validação, o ckbot da issue passa cada achado pelo `refutar-achados` e corrige o que não for refutável.
 
 ## Testes

@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from ckbot import access, config, orchestrator, step
-from ckbot.engines import LimitReached
+from ckbot.engines import EngineError, LimitReached
 from ckbot.runner import Bot
 from ckbot.store import Store
 
@@ -526,6 +526,21 @@ class BotTest(unittest.TestCase):
         self.assertNotIn("None quebra", gh.posted[-1])  # o resumo não junta os achados
         stored = bot.store.last_log(REPO, 12, "review")["achados"]
         self.assertEqual(stored[0]["url"], "https://x/a.py#3")
+
+    def test_review_de_novo_retoma_a_sessao_da_pr(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        engine = FakeEngine(['{"achados": []}', '{"achados": []}'])
+        bot = self.bot(FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")]), engine)
+        bot.tick()
+        bot.tick()  # label recolocada depois de commits novos
+        self.assertEqual(engine.sessions, [("sessao-1", True), ("sessao-1", False)])
+        self.assertIn("desde o commit `headsha`", engine.prompts[1][0])
+        self.assertIn("só o que mudou", engine.prompts[1][0])
+        # sessão antiga sumiu: refaz numa sessão nova
+        engine.replies = [EngineError("HTTP 404"), '{"achados": []}']
+        bot.tick()
+        self.assertEqual(engine.sessions[-2:], [("sessao-1", False), ("sessao-2", True)])
+        self.assertEqual(bot.store.last_log(REPO, 12, "review")["sessao"], "sessao-2")
 
     def test_reserva_de_vaga_para_review(self):
         d = data()
