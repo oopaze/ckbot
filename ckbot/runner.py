@@ -122,6 +122,7 @@ class Bot:
         self.running: dict[tuple, threading.Thread] = {}  # um passo por issue/PR de cada vez
         self.git_lock = threading.Lock()
         self.authors: dict[str, tuple[str, str]] = {}
+        self.labels_ready: set[str] = set()  # labels do repositório já conferidas neste processo
         self.draining = False  # versão nova esperando: não começa passo novo até os atuais acabarem  # `git worktree add` no mesmo clone não pode ser simultâneo
 
     # Volta completa
@@ -198,8 +199,20 @@ class Bot:
             self.tick(wait=False)
             time.sleep(self.data.get("intervalo_segundos", 60))
 
+    def ensure_labels(self, repo: str, cfg: dict) -> None:
+        """Cria no repositório as labels que faltam (uma vez por processo)."""
+        if repo in self.labels_ready:
+            return
+        for name, color, description in config.bot_labels(cfg):
+            try:
+                self.gh.create_label(repo, name, color, description)
+            except Exception as error:  # noqa: BLE001 - label é conveniência; não para a volta
+                log.warning("%s: não consegui criar a label %s: %s", repo, name, error)
+        self.labels_ready.add(repo)
+
     def repo_tick(self, repo: str) -> None:
         cfg = config.repo(self.data, repo)
+        self.ensure_labels(repo, cfg)
         label = cfg.get("label", "ckbot")
         labeled = {i["number"]: i for i in self.gh.labeled(repo, label) if "pull_request" not in i}
         busy = self.busy()
@@ -708,45 +721,72 @@ class Bot:
                 f["url"] = created.get("html_url")
 
     def review_pr(self, repo: str, number: int, pr: dict, cfg: dict,
-                  previous_sha: str | None = None, ledger: str = "") -> list[dict] | None:
-        """Review numa sessão nova no head da PR; posta os achados e devolve a lista."""
-        name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
+                  previous_sha: str | None = None, ledger: str = "",
+                  reuse_session: bool = False) -> list[dict] | None:
+        """Review no head da PR; posta os achados e devolve a lista."""
+        name, model = step.pick_model(self.data, {"modelos": {}, "esforcos": self.data.get("esforcos", {})},
+                                      "review", self.engines)
         engine, spec = self.engines[model["motor"]], model_spec(name, model)
         head = pr["head"]
         with self.git_lock:
             cwd, branch = step.ensure_pr_worktree(cfg, number, head["ref"], head["sha"])
         last = self.store.last_event(repo, number, ("review_inicio", "review"))
         fell = bool(last and last[0] == "review_inicio")
-        # sessão sempre nova, criada antes de rodar: review cru, sem herdar nada de quem escreveu a PR
-        session = engine.start(f"{repo}#{number} review", cwd, spec)
-        log.info("%s#%s: review com %s (sessão %s)", repo, number, name, session)
+        # Review de novo na mesma PR (label `ckbot:review`): retoma a sessão do último review que
+        # terminou, mesmo modelo e mesmo effort, e revisa só o que mudou. Babysit: sessão nova.
+        prev = self.store.last_log(repo, number, "review") or {}
+        reuse = (reuse_session and bool(prev.get("sessao")) and prev.get("motor") == model["motor"]
+                 and prev.get("modelo") == name and prev.get("esforco") == model.get("esforco"))
+        session = prev["sessao"] if reuse else engine.start(f"{repo}#{number} review", cwd, spec)
+        log.info("%s#%s: review com %s (sessão %s%s)", repo, number, name, session,
+                 ", retomada" if reuse else "")
         self.store.log(repo, number, "review_inicio", None, {"modelo": name, "sessao": session})
         issue_number = self.store.issue_for_pr(repo, number)
         effort = f" ({model['esforco']})" if model.get("esforco") else ""
         who = tag("ck-revisor", session, f"{name}{effort}")
-        again = "caí no meio do review anterior e estou recomeçando numa sessão nova. " if fell else ""
+        again = ("continuando na sessão do review anterior, só no que mudou. " if reuse else
+                 "caí no meio do review anterior e estou recomeçando numa sessão nova. " if fell else "")
         self.gh.comment(repo, number, f"{who} · {again}revisando a PR: comento aqui cada achado no arquivo; "
                         "quem refuta e corrige é o ckbot que acompanha a PR.")
         if issue_number:
             self.gh.comment(repo, issue_number, f"{who} · {again}revisando a PR #{number}. Os achados saem na PR.")
         scope = ("Revise o diff inteiro." if not previous_sha
                  else f"Foque no diff desde {previous_sha}; não repita achados já no ledger.")
-        prompt = (
-            f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
-            f"`{config.harness(self.data, repo, 'review')}`. Só revise: não corrija nada, não refute, "
+        rules = (
+            "Só revise: não corrija nada, não refute, "
             "não faça commit, merge nem deploy, e não comente na PR você mesmo (o ckbot posta cada "
             "achado separado, no arquivo e na linha; quem refuta e corrige é o ckbot que acompanha a PR). "
-            f"Workspace: {cwd} (head {head['sha']}). {scope} "
-            f"Ledger anterior (não repita achados já registrados):\n{ledger or '(vazio)'}\n"
             "Termine a resposta com TODOS os achados neste JSON, um item por achado:\n"
             '{"achados": [{"severidade": "alta|media|baixa", "arquivo": "<caminho no repo>", '
             '"linha": <linha no arquivo novo>, "titulo": "<uma linha>", "detalhe": "<o problema, '
             'o cenário que quebra e a sugestão>"}]}\n'
             'Sem achados: {"achados": []}.'
         )
+        fresh_prompt = (
+            f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
+            f"`{config.harness(self.data, repo, 'review')}`. " + rules + " "
+            f"Workspace: {cwd} (head {head['sha']}). {scope} "
+            f"Ledger anterior (não repita achados já registrados):\n{ledger or '(vazio)'}\n"
+        )
+        since = f"o commit `{prev['sha']}`" if prev.get("sha") else "o seu último review"
+        prompt = fresh_prompt if not reuse else (
+            f"A PR {repo}#{number} recebeu commits novos desde {since}. Atualize a branch da PR e "
+            "revise só o que mudou desde então (o resto você já revisou nesta sessão). Não repita "
+            "achados do review anterior: devolva só os novos. " + rules
+        )
         engine_failed = False
         try:
-            session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} review", fresh=True)
+            try:
+                session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} review",
+                                            fresh=not reuse)
+            except EngineError:
+                if not reuse:
+                    raise
+                # ponytail: a sessão antiga sumiu (apagada, outro servidor): refaz do zero uma vez
+                session = engine.start(f"{repo}#{number} review", cwd, spec)
+                who = tag("ck-revisor", session, f"{name}{effort}")
+                session, reply = engine.run(fresh_prompt, spec, cwd, session,
+                                            f"{repo}#{number} review", fresh=True)
         except EngineError as error:
             engine_failed = True
             reply = f"O review falhou:\n\n```\n{error}\n```"
@@ -766,7 +806,8 @@ class Bot:
                             "o relatório acima ficou sem o bloco JSON.")
             self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name,
                                                            "motor": model["motor"], "sessao": session,
-                                                           "cwd": cwd, "achados": None})
+                                                           "cwd": cwd, "sha": head["sha"],
+                                                           "esforco": model.get("esforco"), "achados": None})
             return None
         self.post_findings(repo, number, findings, who, head["sha"])
         counts = {}
@@ -788,7 +829,8 @@ class Bot:
             f["thread_id"] = thread_by_comment.get(f.get("comment_id"))
         self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name,
                                                        "motor": model["motor"], "sessao": session,
-                                                       "cwd": cwd, "achados": findings})
+                                                       "cwd": cwd, "sha": head["sha"],
+                                                       "esforco": model.get("esforco"), "achados": findings})
         if issue_number:
             self.gh.comment(repo, issue_number, f"{who} · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])
@@ -799,5 +841,5 @@ class Bot:
         if not self.owner_labeled(repo, number, label, "review"):
             return
         pr = self.gh.pr(repo, number)
-        self.review_pr(repo, number, pr, config.repo(self.data, repo))
+        self.review_pr(repo, number, pr, config.repo(self.data, repo), reuse_session=True)
         self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
