@@ -14,9 +14,18 @@ from .github import BOT_MARK
 
 log = logging.getLogger("ckbot")
 
-ONLY_OWNER = "Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
-ONLY_REVIEWERS = "Só quem tem cargo **dono** ou **dev** pede review ao ckbot. Tirei a label `{label}`."
-LOOKING = "**ckbot** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
+# Quem fala em cada comentário (com token pessoal, tudo sai na conta do dono).
+ROLE = {"triagem": "ck-triador", "brainstorm": "ck-planner", "mock": "ck-designer", "spec": "ck-planner",
+        "plano": "ck-planner", "execucao": "ck-executor", "validacao": "ck-validador"}
+
+
+def tag(who: str) -> str:
+    return f"🤖 **{who}**"
+
+
+ONLY_OWNER = "🤖 **ck-vigia** · Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
+ONLY_REVIEWERS = "🤖 **ck-vigia** · Só quem tem cargo **dono** ou **dev** pede review ao ckbot. Tirei a label `{label}`."
+LOOKING = "🤖 **ck-vigia** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
 PHASE_ORDER = list(config.PHASES)
 DOING = {
     "triagem": "entendendo a issue e decidindo o caminho",
@@ -205,7 +214,7 @@ class Bot:
         if issue["fase"] == "validacao" and issue.get("pr") and self.review_pending(repo, issue["pr"]):
             # a validação abre pelo review: espera ele acabar (sem ler comentários, que ficam para depois)
             if not self.store.logged(repo, number, "esperando_review", {"pr": issue["pr"]}):
-                self.gh.comment(repo, number, f"**ckbot** · a validação espera o review da PR #{issue['pr']} "
+                self.gh.comment(repo, number, f"{tag('ck-vigia')} · a validação espera o review da PR #{issue['pr']} "
                                 "terminar: o resultado dele abre a mensagem do Gate 2.")
                 self.store.log(repo, number, "esperando_review", None, {"pr": issue["pr"]})
             self.store.save(issue)
@@ -225,7 +234,7 @@ class Bot:
             return
         if issue["fase"] == "pronto":  # só merge (pedido do dono) acontece aqui
             if notes:
-                self.gh.comment(repo, number, "**ckbot**\n\n" + "".join(f"> {n}\n" for n in notes))
+                self.gh.comment(repo, number, tag("ck-vigia") + "\n\n" + "".join(f"> {n}\n" for n in notes))
             log.info("%s#%s: pronta, nada a fazer", repo, number)
             self.store.save(issue)
             return
@@ -255,7 +264,7 @@ class Bot:
             elif item["tipo"] == "pausar":
                 issue["ativa"] = False
                 self.gh.remove_label(repo, issue["number"], config.repo(self.data, repo).get("label", "ckbot"))
-                self.gh.comment(repo, issue["number"], "Pausado. Recoloque a label para retomar.")
+                self.gh.comment(repo, issue["number"], f"{tag('ck-vigia')} · Pausado. Recoloque a label para retomar.")
             elif item["tipo"] == "merge":
                 self.store.save(issue)
                 if self.merge_and_tag(repo, issue["number"], item["tag"]):  # troca as labels para pronto
@@ -283,7 +292,7 @@ class Bot:
         stored = self.store.last_log(repo, pr, "review")
         if stored and stored.get("achados") is not None:
             return pr, findings_text(stored["achados"]), refute
-        found = [c["body"] for c in self.gh.comments(repo, pr) if "**ckbot** · review ·" in (c["body"] or "")]
+        found = [c["body"] for c in self.gh.comments(repo, pr) if "· review ·" in (c["body"] or "")]
         return (pr, found[-1].replace(BOT_MARK, "").strip(), refute) if found else None
 
     def request_review(self, repo: str, number: int, issue: dict) -> None:
@@ -294,13 +303,13 @@ class Bot:
         issue["pr"] = pr["number"]
         label = config.repo(self.data, repo).get("review_label", "ckbot:review")
         self.gh.add_labels(repo, pr["number"], [label])
-        self.gh.comment(repo, number, f"**ckbot** · a PR #{pr['number']} está aberta e coloquei `{label}` "
+        self.gh.comment(repo, number, f"{tag('ck-vigia')} · a PR #{pr['number']} está aberta e coloquei `{label}` "
                         "nela: o review roda numa sessão nova, sem o contexto desta issue.")
         log.info("%s#%s: review pedido na PR #%s", repo, number, pr["number"])
 
     def merge_and_tag(self, repo: str, number: int, tag: str) -> bool:
         """Merge da PR da issue e, se pedido, tag e release; comenta cada passo na issue."""
-        say = lambda text: self.gh.comment(repo, number, f"**ckbot** · {text}")  # noqa: E731
+        say = lambda text: self.gh.comment(repo, number, f"🤖 **ck-release** · {text}")  # noqa: E731 (`tag` aqui é a versão)
         pr = self.gh.pr_for_issue(repo, number)
         if pr is None:
             say(f"não achei PR aberta desta issue (branch `{number}-...`). Nada mergeado.")
@@ -353,7 +362,8 @@ class Bot:
         log.info("%s#%s: rodando fase %s com %s", repo, number, phase, name)
         effort = f" · effort `{model['esforco']}`" if model.get("esforco") else ""
         doing = DOING.get(phase, f"na fase {phase}")
-        self.gh.comment(repo, number, f"**ckbot** · começando a fase `{phase}`: {doing}. Modelo `{name}`"
+        who = tag(ROLE.get(phase, "ck-vigia"))
+        self.gh.comment(repo, number, f"{who} · começando a fase `{phase}`: {doing}. Modelo `{name}`"
                         f"{effort}, skill `{skill}`, branch `{branch}`. Respondo aqui quando terminar.")
         started = time.monotonic()
         try:
@@ -366,19 +376,19 @@ class Bot:
                 self.store.save(issue)
                 return self.run_phase(repo, item, issue, talk, notes, first, review)
             log.warning("%s#%s: assinatura do Claude no limite", repo, number)
-            self.gh.comment(repo, number, "A assinatura do Claude bateu o limite de uso. Volto quando liberar.")
+            self.gh.comment(repo, number, f"{who} · A assinatura do Claude bateu o limite de uso. Volto quando liberar.")
             issue["aguardando"] = True
             self.store.save(issue)
             return None
         except EngineError as error:
             log.error("%s#%s: motor falhou na fase %s: %s", repo, number, phase, error)
-            self.gh.comment(repo, number, f"O motor falhou nesta fase e parei aqui:\n\n```\n{error}\n```")
+            self.gh.comment(repo, number, f"{who} · O motor falhou nesta fase e parei aqui:\n\n```\n{error}\n```")
             self.store.log(repo, number, "erro", None, {"erro": str(error)})
             issue["aguardando"] = True
             self.store.save(issue)
             return None
         minutes = int((time.monotonic() - started) // 60)
-        header = f"**ckbot** · fase `{phase}` · `{name}`{effort} · {minutes} min · sessão `{session}`\n\n" + "".join(f"> {n}\n" for n in notes)
+        header = f"{who} · fase `{phase}` · `{name}`{effort} · {minutes} min · sessão `{session}`\n\n" + "".join(f"> {n}\n" for n in notes)
         self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
         issue["sessoes"][key] = session
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
@@ -395,7 +405,7 @@ class Bot:
         sha = self.gh.pr(repo, number)["head"]["sha"]
         for f in findings:
             where = f"`{f.get('arquivo', '?')}:{f.get('linha', '?')}`"
-            body = f"**ckbot** · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
+            body = f"{tag('ck-revisor')} · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
             try:
                 f["url"] = self.gh.review_comment(repo, number, sha, f["arquivo"], int(f["linha"]), body)
             except Exception:  # noqa: BLE001 - linha fora do diff, arquivo que não existe
@@ -410,10 +420,10 @@ class Bot:
         log.info("%s#%s: review com %s", repo, number, name)
         self.store.log(repo, number, "review_inicio", None, {"modelo": name})  # o `ckbot status` vê rodando
         issue_number = self.store.issue_for_pr(repo, number)  # a issue de onde a PR saiu, se foi o ckbot
-        self.gh.comment(repo, number, f"**ckbot** · revisando a PR com `{name}` numa sessão nova: comento aqui "
+        self.gh.comment(repo, number, f"{tag('ck-revisor')} · revisando a PR com `{name}` numa sessão nova: comento aqui "
                         "todos os achados; quem refuta e corrige é o ckbot da issue.")
         if issue_number:
-            self.gh.comment(repo, issue_number, f"**ckbot** · revisando a PR #{number} com `{name}` numa sessão "
+            self.gh.comment(repo, issue_number, f"{tag('ck-revisor')} · revisando a PR #{number} com `{name}` numa sessão "
                             "nova. O relatório sai na PR.")
         prompt = (
             f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
@@ -433,7 +443,7 @@ class Bot:
                 prompt, model_spec(name, model), cfg["caminho"], None, f"{repo}#{number} review")
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
-        header = f"**ckbot** · review · `{name}` · sessão `{session}`"
+        header = f"{tag('ck-revisor')} · review · `{name}` · sessão `{session}`"
         findings = parse_findings(reply)
         if findings is None:  # o modelo não devolveu o JSON: posta a resposta inteira
             self.gh.comment(repo, number, f"{header}\n\n{reply}")
@@ -450,5 +460,5 @@ class Bot:
                                                        "sessao": session, "cwd": cfg["caminho"],
                                                        "achados": findings})
         if issue_number:
-            self.gh.comment(repo, issue_number, f"**ckbot** · review da PR #{number} terminou; o relatório está na PR.")
+            self.gh.comment(repo, issue_number, f"{tag('ck-revisor')} · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])

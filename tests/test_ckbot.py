@@ -300,7 +300,9 @@ class BotTest(unittest.TestCase):
         self.assertIn("sessão `sessao-1`", gh.posted[2])
         row = bot.store.db.execute("select detalhe from log where evento = 'passo'").fetchone()
         self.assertEqual(json.loads(row["detalhe"])["sessao"], "sessao-1")
-        self.assertTrue(gh.posted[2].startswith("**ckbot** · fase `triagem`"))
+        self.assertTrue(gh.posted[0].startswith("🤖 **ck-vigia** · vi a label"))  # quem fala, sempre
+        self.assertTrue(gh.posted[1].startswith("🤖 **ck-triador** · começando"))
+        self.assertTrue(gh.posted[2].startswith("🤖 **ck-triador** · fase `triagem`"))
         self.assertIn("ckbot:aguardando", gh.added)
         # aguardando e sem comentário de quem tem cargo: não roda de novo
         gh.comments_.append(comment(1, "zeca", "faz em Rust"))
@@ -350,7 +352,7 @@ class BotTest(unittest.TestCase):
         other = {**ISSUE, "number": 8}
         gh = FakeGitHub(issues=[ISSUE, other], events=[labeled("ana")])
         self.bot(gh, Together(["ok" + FOOTER_WAIT] * 2)).tick()
-        self.assertEqual(sum(b.startswith("**ckbot** · fase `triagem`") for b in gh.posted), 2)
+        self.assertEqual(sum(b.startswith("🤖 **ck-triador** · fase `triagem`") for b in gh.posted), 2)
 
     def test_limite_de_paralelo(self):
         d = data()
@@ -435,6 +437,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual(gh.tagged, [("v0.1.11", "abc1234def")])
         steps = [b for b in gh.posted if "mergea" in b or "tag" in b]
         self.assertIn("mergeando a PR #12", steps[0])
+        self.assertTrue(steps[0].startswith("🤖 **ck-release**"))
         self.assertIn("PR #12 mergeada (`abc1234`)", steps[1])
         self.assertIn("releases/tag/v0.1.11", gh.posted[-1])
         self.assertEqual(bot.store.issue(REPO, 7)["fase"], "pronto")
@@ -497,6 +500,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual([(p, l) for p, l, _ in gh.inline], [("a.py", 3), ("b.py", 9)])  # um por achado
         self.assertTrue(any(b.startswith("`fora/do/diff.py:1`") for b in gh.posted))  # fora do diff: solto, com o caminho
         self.assertIn("3 achado(s)", gh.posted[-1])
+        self.assertTrue(gh.inline[0][2].startswith("🤖 **ck-revisor** · achado `alta`"))
         self.assertNotIn("None quebra", gh.posted[-1])  # o resumo não junta os achados
         stored = bot.store.last_log(REPO, 12, "review")["achados"]
         self.assertEqual(stored[0]["url"], "https://x/a.py#3")

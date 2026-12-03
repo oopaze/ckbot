@@ -90,6 +90,10 @@ ckbot comentarios dono/repo 42                        # para o motor: comentári
 3. Peça em português: "usa o opus na spec com effort max", "sobe o effort da execução", "pausa", "pula o mock". Modelo ou effort fora da lista é
    recusado com a lista dos que existem.
 4. Tirar a label pausa; recolocar retoma.
+Todo comentário do bot começa com quem fala: `🤖 ck-vigia` (labels, espera, pausa), `ck-triador`,
+`ck-planner` (brainstorm, spec, plano), `ck-designer` (mock), `ck-executor`, `ck-validador`,
+`ck-revisor` e `ck-release` (merge e tag). Com token pessoal, é assim que se separa do dono.
+
 5. Em PR, a label `ckbot:review` roda o review numa sessão nova, que só comenta os achados na PR.
    Na validação, o ckbot da issue passa cada achado pelo `refutar-achados` e corrige o que não for refutável.
 
