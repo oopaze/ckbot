@@ -92,7 +92,7 @@ class FakeGitHub:
         if path == "fora/do/diff.py":
             raise RuntimeError("HTTP 422")
         self.inline = getattr(self, "inline", []) + [(path, line, body)]
-        return f"https://x/{path}#{line}"
+        return {"id": 900 + len(self.inline), "html_url": f"https://x/{path}#{line}"}
 
 
 class FakeEngine:
@@ -353,7 +353,7 @@ class BotTest(unittest.TestCase):
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
         gh.targets = []
         gh.comment = lambda repo, number, body: (gh.targets.append((number, body)), {"id": 1})[1]
-        bot = self.bot(gh, FakeEngine(["ok"]))
+        bot = self.bot(gh, FakeEngine(['{"achados": []}']))
         issue = bot.store.issue(REPO, 7)
         issue.update(ativa=True, fase="validacao", pr=12)
         bot.store.save(issue)
@@ -423,7 +423,7 @@ class BotTest(unittest.TestCase):
     def test_review_por_label_so_comenta(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
-        engine = FakeEngine(["2 corrigidos, 1 refutado."])
+        engine = FakeEngine(['{"achados": []}'])
         self.bot(gh, engine).tick()
         prompt = engine.prompts[0][0]
         self.assertIn("revisar-pr", prompt)
@@ -431,9 +431,41 @@ class BotTest(unittest.TestCase):
         self.assertNotIn("refutar-achados", prompt)
         self.assertIn("ckbot:review", gh.removed)
 
+    def test_review_sem_json_retenta_e_posta_threads(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
+        reply = 'Relatório sem JSON.'
+        fix = ('```json\n{\n  "achados": [\n'
+               '    {"severidade": "alta", "arquivo": "a.py", "linha": 3, "titulo": "x", "detalhe": "y"}\n'
+               '  ]\n}\n```')
+        engine = FakeEngine([reply, fix])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        self.assertEqual(len(engine.prompts), 2)
+        self.assertEqual(engine.sessions[1][1], False)  # retentativa na mesma sessão
+        self.assertEqual([(p, l) for p, l, _ in gh.inline], [("a.py", 3)])
+        self.assertFalse(any("```json" in b for b in gh.posted))
+
+    def test_review_sem_json_nem_na_retentativa_nao_despeja_json(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
+        engine = FakeEngine(["Relatório.\n```json\n{achados: []}\n```", "ainda sem JSON"])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        self.assertTrue(any("Não consegui estruturar" in b for b in gh.posted))
+        self.assertFalse(any("```json" in b for b in gh.posted))
+
+    def test_post_findings_guarda_comment_id(self):
+        gh = FakeGitHub()
+        bot = self.bot(gh, FakeEngine([]))
+        findings = [{"severidade": "alta", "arquivo": "a.py", "linha": 3, "titulo": "x", "detalhe": "y"}]
+        bot.post_findings(REPO, 12, findings, "quem")
+        self.assertTrue(findings[0]["comment_id"])
+        self.assertTrue(findings[0]["url"].startswith("https://x/"))
+
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
-        engine = FakeEngine(["ok"])
+        engine = FakeEngine(['{"achados": []}'])
         self.bot(FakeGitHub(issues=[pr], events=[labeled("bia", "ckbot:review")]), engine).tick()
         self.assertEqual(len(engine.prompts), 1)
         self.assertIn("merge", engine.prompts[0][0])
@@ -483,7 +515,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual(gh.added.count("ckbot:review"), 1)  # uma vez por PR
         # o review da label: sessão nova, mesmo com a issue tendo sessão
         pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
-        review = FakeEngine(["ok"])
+        review = FakeEngine(['{"achados": []}'])
         self.bot(FakeGitHub(issues=[pr], events=[labeled("ckbot-app", "ckbot:review")]), review).tick()
         self.assertEqual(review.sessions, [("sessao-1", True)])  # sessão criada agora, nunca retomada
 
@@ -553,7 +585,7 @@ class BotTest(unittest.TestCase):
         other = {**ISSUE, "number": 8}
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         bot = self.bot(FakeGitHub(issues=[ISSUE, other, pr], events=[labeled("ana"), labeled("ana", "ckbot:review")]),
-                       FakeEngine(["ok" + FOOTER_WAIT, '{"achados": []}']), d)
+                       FakeEngine(["ok" + FOOTER_WAIT, '{"achados": []}', "ok" + FOOTER_WAIT]), d)
         with mock.patch.object(threading.Thread, "is_alive", return_value=True):
             bot.tick(wait=False)  # tudo "ainda roda": a 2ª issue não pega a vaga do review
         for t in bot.running.values():

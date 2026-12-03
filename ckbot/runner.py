@@ -504,9 +504,13 @@ class Bot:
             where = f"`{f.get('arquivo', '?')}:{f.get('linha', '?')}`"
             body = f"{who} · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
             try:
-                f["url"] = self.gh.review_comment(repo, number, sha, f["arquivo"], int(f["linha"]), body)
+                created = self.gh.review_comment(repo, number, sha, f["arquivo"], int(f["linha"]), body)
+                f["comment_id"] = created.get("id")
+                f["url"] = created.get("html_url")
             except Exception:  # noqa: BLE001 - linha fora do diff, arquivo que não existe
-                f["url"] = (self.gh.comment(repo, number, f"{where} · {body}") or {}).get("html_url")
+                created = self.gh.comment(repo, number, f"{where} · {body}") or {}
+                f["comment_id"] = created.get("id")
+                f["url"] = created.get("html_url")
 
     def handle_review(self, repo: str, item: dict, label: str) -> None:
         number = item["number"]
@@ -555,6 +559,7 @@ class Bot:
             "revise só o que mudou desde então (o resto você já revisou nesta sessão). Não repita "
             "achados do review anterior: devolva só os novos. " + rules
         )
+        engine_failed = False
         try:
             try:
                 session, reply = engine.run(prompt, spec, cfg["caminho"], session, f"{repo}#{number} review",
@@ -568,11 +573,22 @@ class Bot:
                 session, reply = engine.run(fresh_prompt, spec, cfg["caminho"], session,
                                             f"{repo}#{number} review", fresh=True)
         except EngineError as error:
+            engine_failed = True
             reply = f"O review falhou:\n\n```\n{error}\n```"
         header = f"{who} · review"
         findings = parse_findings(reply)
-        if findings is None:  # o modelo não devolveu o JSON: posta a resposta inteira
-            self.gh.comment(repo, number, f"{header}\n\n{reply}")
+        if findings is None and not engine_failed:
+            retry = ("Sua resposta não terminou com o bloco JSON de achados. Responda APENAS com "
+                     'um bloco ```json contendo {"achados": [...]} e nada depois.')
+            session, retry_reply = engine.run(retry, spec, cfg["caminho"], session,
+                                              f"{repo}#{number} review", fresh=False)
+            findings = parse_findings(retry_reply)
+            if findings is not None:
+                reply = retry_reply
+        if findings is None:
+            clean = strip_json_block(reply)
+            self.gh.comment(repo, number, f"{header}\n\n{clean}\n\nNão consegui estruturar os achados; "
+                            "o relatório acima ficou sem o bloco JSON.")
         else:
             self.post_findings(repo, number, findings, who)
             counts = {}
