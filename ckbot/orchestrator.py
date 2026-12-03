@@ -9,14 +9,17 @@ from __future__ import annotations
 import json
 import re
 
-from . import access
+from . import access, config
 
 PROMPT = """Você é o orquestrador do ckbot. Leia os comentários abaixo (feitos numa issue do
 GitHub em que um agente está trabalhando) e separe o que é INSTRUÇÃO PARA O BOT do que é
 conversa sobre a tarefa.
 
 Instruções possíveis:
-- trocar o modelo de uma ou mais fases (ex.: "usa o opus na spec", "executa com o deepseek");
+- trocar o modelo de uma ou mais fases (ex.: "usa o opus na spec", "executa com o deepseek"),
+  com ou sem effort (ex.: "opus com effort max na spec");
+- mudar só o effort de uma ou mais fases (ex.: "sobe o effort da execução", "effort baixo no
+  plano"): low, medium, high, xhigh ou max;
 - pausar o bot; retomar; pular uma fase (ex.: "pula o mock").
 
 Modelos disponíveis (use exatamente estes nomes): {models}
@@ -27,7 +30,8 @@ Comentários:
 {comments}
 
 Responda APENAS com JSON:
-{{"instrucoes": [{{"tipo": "modelo", "modelo": "<nome>", "fases": ["<fase>"], "autor": "<login>"}},
+{{"instrucoes": [{{"tipo": "modelo", "modelo": "<nome>", "esforco": "<effort ou vazio>", "fases": ["<fase>"], "autor": "<login>"}},
+                 {{"tipo": "esforco", "esforco": "<effort>", "fases": ["<fase>"], "autor": "<login>"}},
                  {{"tipo": "pausar", "autor": "<login>"}},
                  {{"tipo": "pular", "fase": "<fase>", "autor": "<login>"}}],
  "pedido_fora_da_lista": "<modelo pedido que não está na lista, ou vazio>"}}
@@ -61,7 +65,21 @@ def validate(raw: dict, data: dict, repo: str, phase: str, available_engines: se
             elif models[name]["motor"] not in available_engines:
                 notes.append(f"O motor do {name} ({models[name]['motor']}) não está configurado.")
             else:
-                valid.append({"tipo": "modelo", "modelo": name, "fases": item.get("fases") or [phase]})
+                chosen = {"tipo": "modelo", "modelo": name, "fases": item.get("fases") or [phase]}
+                effort = item.get("esforco")
+                if effort and effort in config.EFFORTS[models[name]["motor"]]:
+                    chosen["esforco"] = effort
+                elif effort:
+                    notes.append(f"O {name} não aceita effort \"{effort}\"; ficou o padrão.")
+                valid.append(chosen)
+        elif kind == "esforco":
+            effort = item.get("esforco")
+            if not access.can(data, repo, author, "trocar_modelo"):
+                notes.append(f"@{author} não pode mudar o effort.")
+            elif effort not in config.EFFORTS["claude"]:
+                notes.append(f"Effort \"{effort}\" não existe; use low, medium, high, xhigh ou max.")
+            else:
+                valid.append({"tipo": "esforco", "esforco": effort, "fases": item.get("fases") or [phase]})
         elif kind in ("pausar", "retomar", "pular"):
             if access.can(data, repo, author, "aprovar"):
                 valid.append({k: v for k, v in item.items() if k != "autor"})

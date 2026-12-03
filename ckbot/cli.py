@@ -273,15 +273,16 @@ def cmd_modelo(args) -> None:
         model = {"motor": args.motor, "fases": args.fases.split(",") if args.fases else []}
         if args.provider:
             model["provider"] = args.provider
-        if args.variant:
-            model["variant"] = args.variant
+        if args.esforco:
+            model["esforco"] = args.esforco
         data["modelos"][args.nome] = model
         config.save(data)
     elif args.acao == "remove":
         data["modelos"].pop(args.nome, None)
         config.save(data)
     for name, model in data["modelos"].items():
-        print(f"{name}  {model['motor']}  fases={','.join(model.get('fases', []))}")
+        print(f"{name}  {model['motor']}  effort={model.get('esforco', '-')}  "
+              f"fases={','.join(model.get('fases', []))}")
 
 
 def cmd_orquestrador(args) -> None:
@@ -432,7 +433,8 @@ def main(argv=None) -> int:
     p.add_argument("nome", nargs="?")
     p.add_argument("--motor", choices=("opencode", "claude"))
     p.add_argument("--provider")
-    p.add_argument("--variant")
+    p.add_argument("--esforco", choices=("low", "medium", "high", "xhigh", "max"),
+                   help="effort padrão (Claude: --effort; OpenCode: variant)")
     p.add_argument("--fases")
     p.set_defaults(func=cmd_modelo)
 

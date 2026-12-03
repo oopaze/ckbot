@@ -107,9 +107,43 @@ class OrchestratorTest(unittest.TestCase):
         valid, notes = orchestrator.validate(raw, d, REPO, "brainstorm", {"opencode"})
         self.assertEqual(valid, [])
 
+    def test_effort(self):
+        d = data()
+        raw = {"instrucoes": [
+            {"tipo": "modelo", "modelo": "opus", "esforco": "max", "fases": ["spec"], "autor": "ana"},
+            {"tipo": "modelo", "modelo": "deepseek-v4.1-flash", "esforco": "xhigh", "autor": "ana"},
+            {"tipo": "esforco", "esforco": "low", "fases": ["plano"], "autor": "bia"},
+            {"tipo": "esforco", "esforco": "turbo", "autor": "ana"},
+        ]}
+        valid, notes = orchestrator.validate(raw, d, REPO, "execucao", {"opencode", "claude"})
+        self.assertEqual(valid[0], {"tipo": "modelo", "modelo": "opus", "fases": ["spec"], "esforco": "max"})
+        self.assertNotIn("esforco", valid[1])  # o OpenCode não tem xhigh
+        self.assertEqual(valid[2], {"tipo": "esforco", "esforco": "low", "fases": ["plano"]})
+        self.assertEqual(len(valid), 3)
+        self.assertTrue(any("turbo" in n for n in notes))
+
     def test_json_com_texto_em_volta(self):
         self.assertEqual(orchestrator.parse_json('ok ```json\n{"instrucoes": []}\n```'), {"instrucoes": []})
         self.assertEqual(orchestrator.parse_json("sem json"), {"instrucoes": []})
+
+
+class EffortTest(unittest.TestCase):
+    def test_effort_da_issue_por_cima_do_padrao(self):
+        d = data()
+        issue = {"modelos": {"spec": "opus"}, "esforcos": {"spec": "max", "plano": "xhigh"}}
+        engines = {"opencode": object(), "claude": object()}
+        self.assertEqual(step.pick_model(d, issue, "spec", engines)[1]["esforco"], "max")
+        # plano cai no deepseek (OpenCode), que não aceita xhigh: fica o padrão do modelo
+        self.assertEqual(step.pick_model(d, issue, "plano", engines)[1]["esforco"], "max")
+
+    def test_claude_recebe_effort(self):
+        from ckbot.engines import Claude
+        engine = Claude("api", "k")
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(stdout='{"result": "ok", "session_id": "s"}', stderr="")
+            engine.run("oi", {"id": "opus", "esforco": "max"}, "/tmp")
+        command = run.call_args[0][0]
+        self.assertEqual(command[command.index("--effort") + 1], "max")
 
 
 class FooterTest(unittest.TestCase):

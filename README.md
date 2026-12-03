@@ -48,7 +48,7 @@ token do GitHub) em `~/.config/ckbot/secrets.json` com permissão `0600`, nunca 
 ```bash
 ckbot repo add dono/repo --caminho /srv/repo --base main --label ckbot --review-label ckbot:review
 ckbot cargo add seu-login dono --repo dono/repo      # dono | dev | revisor
-ckbot modelo add opus --motor claude --fases brainstorm,spec,review
+ckbot modelo add opus --motor claude --esforco high --fases brainstorm,spec,review
 ckbot orquestrador sonnet                             # quem entende os comentários
 ckbot plugin add superpowers --git obra/superpowers  # ou --path /pasta ou --marketplace
 ckbot harness set plano writing-plans --repo dono/repo
@@ -61,7 +61,7 @@ ckbot comentarios dono/repo 42                        # para o motor: comentári
 1. O dono coloca a label `ckbot`. O bot comenta a triagem (tipo de trabalho e modelos sugeridos).
 2. Cada resposta de dono ou dev leva o bot ao próximo passo: perguntas do brainstorm, mock com
    prints, spec, plano (Gate 1), execução, validação com prints (Gate 2).
-3. Peça em português: "usa o opus na spec", "pausa", "pula o mock". Modelo fora da lista é
+3. Peça em português: "usa o opus na spec com effort max", "sobe o effort da execução", "pausa", "pula o mock". Modelo ou effort fora da lista é
    recusado com a lista dos que existem.
 4. Tirar a label pausa; recolocar retoma.
 5. Em PR, a label `ckbot:review` roda o review e passa cada achado pelo `refutar-achados`.

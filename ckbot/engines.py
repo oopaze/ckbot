@@ -64,7 +64,9 @@ class OpenCode:
             "title": title,
             "location": {"directory": directory},
             "agent": "build",
-            "model": {"id": model["id"], "providerID": model["provider"], "variant": model.get("variant")},
+            # no OpenCode o effort é a variant do modelo
+            "model": {"id": model["id"], "providerID": model["provider"],
+                      "variant": model.get("esforco") or model.get("variant")},
         })["id"]
 
     def _busy(self, session: str) -> bool:
@@ -121,6 +123,8 @@ class Claude:
 
     def run(self, prompt, model, cwd, session=None, title=""):
         command = [self.binary, "-p", prompt, "--output-format", "json", "--model", model["id"]]
+        if model.get("esforco"):
+            command += ["--effort", model["esforco"]]
         if session:
             command += ["--resume", session]
         command += self.extra_args

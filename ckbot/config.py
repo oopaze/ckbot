@@ -35,16 +35,23 @@ DEFAULT_HARNESS = {
     "pr": "criar-pr",
 }
 
+# Effort aceito por motor: no Claude Code é o `--effort`; no OpenCode é a `variant` do modelo.
+EFFORTS = {
+    "claude": ("low", "medium", "high", "xhigh", "max"),
+    "opencode": ("low", "medium", "high", "max"),
+}
+
 DEFAULT_MODELS = {
     "deepseek-v4.1-flash": {
         "motor": "opencode",
         "provider": "opencode-go",
-        "variant": "max",
+        "esforco": "max",
         "fases": ["triagem", "brainstorm", "spec", "plano", "execucao", "validacao", "review"],
     },
-    "sonnet": {"motor": "claude", "fases": ["triagem", "brainstorm", "spec", "plano", "review"]},
-    "opus": {"motor": "claude", "fases": ["brainstorm", "spec", "review"]},
-    "haiku": {"motor": "claude", "fases": ["execucao"]},
+    "sonnet": {"motor": "claude", "esforco": "high",
+               "fases": ["triagem", "brainstorm", "spec", "plano", "review"]},
+    "opus": {"motor": "claude", "esforco": "high", "fases": ["brainstorm", "spec", "review"]},
+    "haiku": {"motor": "claude", "esforco": "medium", "fases": ["execucao"]},
 }
 
 DEFAULT = {

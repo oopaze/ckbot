@@ -22,6 +22,7 @@ create table if not exists issues (
   ultimo_comentario integer not null default 0,
   sessoes text not null default '{}',
   modelos text not null default '{}',
+  esforcos text not null default '{}',
   pr integer,
   atualizada real not null,
   primary key (repo, number)
@@ -44,6 +45,9 @@ class Store:
         self.db = sqlite3.connect(str(path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        columns = {row["name"] for row in self.db.execute("pragma table_info(issues)")}
+        if "esforcos" not in columns:  # banco criado antes do effort
+            self.db.execute("alter table issues add column esforcos text not null default '{}'")
 
     def issue(self, repo: str, number: int) -> dict:
         row = self.db.execute(
@@ -53,28 +57,30 @@ class Store:
             return {
                 "repo": repo, "number": number, "ativa": False, "fase": "triagem",
                 "aguardando": False, "ultimo_comentario": 0, "sessoes": {}, "modelos": {},
-                "pr": None,
+                "esforcos": {}, "pr": None,
             }
         data = dict(row)
         data["ativa"] = bool(data["ativa"])
         data["aguardando"] = bool(data["aguardando"])
         data["sessoes"] = json.loads(data["sessoes"])
         data["modelos"] = json.loads(data["modelos"])
+        data["esforcos"] = json.loads(data["esforcos"])
         return data
 
     def save(self, issue: dict) -> None:
         self.db.execute(
             """insert into issues (repo, number, ativa, fase, aguardando, ultimo_comentario,
-                 sessoes, modelos, pr, atualizada)
-               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 sessoes, modelos, esforcos, pr, atualizada)
+               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                on conflict (repo, number) do update set
                  ativa = excluded.ativa, fase = excluded.fase, aguardando = excluded.aguardando,
                  ultimo_comentario = excluded.ultimo_comentario, sessoes = excluded.sessoes,
-                 modelos = excluded.modelos, pr = excluded.pr, atualizada = excluded.atualizada""",
+                 modelos = excluded.modelos, esforcos = excluded.esforcos, pr = excluded.pr, atualizada = excluded.atualizada""",
             (
                 issue["repo"], issue["number"], int(issue["ativa"]), issue["fase"],
                 int(issue["aguardando"]), issue["ultimo_comentario"],
-                json.dumps(issue["sessoes"]), json.dumps(issue["modelos"]), issue.get("pr"),
+                json.dumps(issue["sessoes"]), json.dumps(issue["modelos"]),
+                json.dumps(issue.get("esforcos") or {}), issue.get("pr"),
                 time.time(),
             ),
         )

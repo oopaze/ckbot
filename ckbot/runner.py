@@ -104,7 +104,14 @@ class Bot:
             if item["tipo"] == "modelo":
                 for phase in item["fases"]:
                     issue["modelos"][phase] = item["modelo"]
-                notes.append(f"Modelo de {', '.join(item['fases'])}: {item['modelo']}.")
+                    if item.get("esforco"):
+                        issue["esforcos"][phase] = item["esforco"]
+                effort = f" (effort {item['esforco']})" if item.get("esforco") else ""
+                notes.append(f"Modelo de {', '.join(item['fases'])}: {item['modelo']}{effort}.")
+            elif item["tipo"] == "esforco":
+                for phase in item["fases"]:
+                    issue["esforcos"][phase] = item["esforco"]
+                notes.append(f"Effort de {', '.join(item['fases'])}: {item['esforco']}.")
             elif item["tipo"] == "pausar":
                 issue["ativa"] = False
                 self.gh.remove_label(repo, issue["number"], config.repo(self.data, repo).get("label", "ckbot"))
@@ -155,7 +162,8 @@ class Bot:
             issue["aguardando"] = True
             self.store.save(issue)
             return None
-        header = f"**ckbot** · fase `{phase}` · `{name}`\n\n" + "".join(f"> {n}\n" for n in notes)
+        effort = f" · effort `{model['esforco']}`" if model.get("esforco") else ""
+        header = f"**ckbot** · fase `{phase}` · `{name}`{effort}\n\n" + "".join(f"> {n}\n" for n in notes)
         self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
         issue["sessoes"][key] = session
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))

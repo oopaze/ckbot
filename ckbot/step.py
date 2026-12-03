@@ -31,7 +31,16 @@ def parse_footer(text: str) -> dict | None:
 
 
 def pick_model(data: dict, issue: dict, phase: str, engines: dict) -> tuple[str, dict]:
-    """Modelo da fase: o pedido na issue, senão o primeiro da lista que serve a fase."""
+    """Modelo da fase (o pedido na issue, senão o primeiro da lista que serve a fase), com o
+    effort pedido na issue por cima do padrão do modelo."""
+    name, model = _pick(data, issue, phase, engines)
+    effort = (issue.get("esforcos") or {}).get(phase)
+    if effort in config.EFFORTS[model["motor"]]:
+        model = {**model, "esforco": effort}
+    return name, model
+
+
+def _pick(data, issue, phase, engines):
     models = data["modelos"]
     chosen = issue["modelos"].get(phase)
     if chosen in models and models[chosen]["motor"] in engines:
