@@ -54,7 +54,8 @@ Antes de **todo** comando, o ckbot confere a versão mais nova:
 - se o ckbot mudou, o comando roda de novo já com o código novo;
 - o `ckbot run` também confere a cada 10 min (`atualizar_a_cada_minutos`), sempre entre uma
   volta e outra, nunca no meio de um passo;
-- clone com alteração local não é tocado (só avisa).
+- avisa quando tem versão nova ("[ckbot] ckbot: versão nova v0.2.1 → v0.2.2. Atualizando…"), no terminal e no log do serviço;
+- clone com alteração local não é tocado (só avisa que tem versão nova).
 
 `ckbot versao` mostra o que está instalado. Desligar: `CKBOT_NO_UPDATE=1` ou
 `"auto_update": false` no config.

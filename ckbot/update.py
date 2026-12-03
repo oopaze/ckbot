@@ -56,21 +56,46 @@ def update_repo(path: Path) -> bool:
     """Leva o clone para a versão mais nova. True se mudou."""
     if not (path / ".git").exists():
         return False
-    if _git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip():
-        log.warning("atualização pulada em %s: há alterações locais", path)
-        return False
+    name = "ckbot" if path == ROOT else path.name
+    dirty = _git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip()
     before = head(path)
     tag = latest_tag(path)
     if tag:
-        if version(path) == tag:
+        current = version(path)
+        if current == tag:
             return False
+        if dirty:
+            notify(f"{name} tem versão nova ({current} → {tag}), mas o clone tem alteração local; não atualizei.")
+            return False
+        notify(f"{name}: versão nova {current} → {tag}. Atualizando…")
         if _git(path, "fetch", "-q", "--tags", "origin").returncode or \
                 _git(path, "checkout", "-q", tag).returncode:
-            log.warning("não consegui ir para %s em %s", tag, path)
+            notify(f"{name}: não consegui ir para {tag}; segue em {current}.")
             return False
-    elif _git(path, "pull", "--ff-only", "-q").returncode:
-        return False
-    return head(path) != before
+    else:
+        # sem tags: segue a branch padrão; só avisa quando há commit novo
+        if _git(path, "fetch", "-q", "origin").returncode:
+            return False
+        behind = _git(path, "rev-list", "--count", "HEAD..@{u}").stdout.strip()
+        if not behind or behind == "0":
+            return False
+        if dirty:
+            notify(f"{name} tem {behind} commit(s) novo(s), mas o clone tem alteração local; não atualizei.")
+            return False
+        notify(f"{name}: {behind} commit(s) novo(s). Atualizando…")
+        if _git(path, "merge", "--ff-only", "-q", "@{u}").returncode:
+            notify(f"{name}: não consegui atualizar; segue em {version(path)}.")
+            return False
+    changed = head(path) != before
+    if changed:
+        notify(f"{name} atualizado para {version(path)}.")
+    return changed
+
+
+def notify(message: str) -> None:
+    """Aviso de atualização: no terminal (stderr) e no log do serviço."""
+    print(f"[ckbot] {message}", file=sys.stderr)
+    log.info(message)
 
 
 def enabled(data: dict) -> bool:
@@ -82,10 +107,9 @@ def ensure_latest(data: dict, plugin_paths: list[Path]) -> None:
     if os.environ.pop("CKBOT_JUST_UPDATED", None) or not enabled(data):
         return
     for path in plugin_paths:
-        if update_repo(path):
-            print(f"[ckbot] plugin atualizado: {path.name} -> {version(path)}", file=sys.stderr)
+        update_repo(path)
     if update_repo(ROOT):
-        print(f"[ckbot] atualizado para {version(ROOT)}; rodando o comando de novo.", file=sys.stderr)
+        notify("rodando o comando de novo com a versão nova.")
         restart()
 
 

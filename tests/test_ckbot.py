@@ -191,7 +191,20 @@ class ServiceAndUpdateTest(unittest.TestCase):
         run, calls = self.fake_git({"status": " M ckbot/cli.py"})
         with mock.patch.object(update, "_git", run), mock.patch.object(Path, "exists", lambda self: True):
             self.assertFalse(update.update_repo(Path("/x")))
-        self.assertFalse(any(a[0] in ("pull", "checkout", "fetch") for a in calls))
+        self.assertFalse(any(a[0] in ("checkout", "merge") for a in calls))
+
+    def test_avisa_versao_nova_mesmo_sem_poder_atualizar(self):
+        import io
+        from pathlib import Path
+        from ckbot import update
+        run, calls = self.fake_git({"status": " M x.py", "ls-remote": "x\trefs/tags/v0.3.0",
+                                    "describe": "v0.2.1", "rev-parse": "aaa"})
+        err = io.StringIO()
+        with mock.patch.object(update, "_git", run), mock.patch.object(Path, "exists", lambda self: True), \
+                mock.patch("sys.stderr", err):
+            self.assertFalse(update.update_repo(Path("/x")))
+        self.assertIn("v0.2.1 → v0.3.0", err.getvalue())
+        self.assertFalse(any(a[0] == "checkout" for a in calls))
 
     def test_tag_mais_nova_por_numero(self):
         from pathlib import Path
