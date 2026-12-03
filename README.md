@@ -66,7 +66,8 @@ Antes de **todo** comando, o ckbot confere a versão mais nova:
 ## Comandos
 
 ```bash
-ckbot repo add dono/repo --caminho /srv/repo --base main --label ckbot --review-label ckbot:review
+ckbot repo add dono/repo --caminho /srv/repo --base main --label ckbot --review-label ckbot:review   # cria as labels do ckbot no repo
+ckbot repo remove dono/repo                           # tira da config e apaga as labels
 ckbot cargo add seu-login dono --repo dono/repo      # dono | dev | revisor
 ckbot modelo add opus --motor claude --esforco high --fases brainstorm,spec,review
 ckbot orquestrador sonnet                             # quem entende os comentários

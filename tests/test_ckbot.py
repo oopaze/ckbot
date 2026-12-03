@@ -316,5 +316,22 @@ class BotTest(unittest.TestCase):
         self.assertIn("ckbot:review", gh.removed)
 
 
+class LabelsTest(unittest.TestCase):
+    def test_labels_do_repo_seguem_a_config(self):
+        from ckbot.cli import bot_labels
+        names = [n for n, _, _ in bot_labels({"label": "bot"})]
+        self.assertEqual(names[:3], ["bot", "ckbot:review", "ckbot:aguardando"])
+        self.assertIn("ckbot:triagem", names)
+
+    def test_criar_label_que_ja_existe_nao_falha(self):
+        from ckbot.github import GitHub, GitHubError
+        gh = GitHub("t")
+        with mock.patch.object(gh, "_call", side_effect=GitHubError("POST x: HTTP 422 b''")):
+            self.assertFalse(gh.create_label("o/r", "ckbot", "5319e7", "liga"))
+        with mock.patch.object(gh, "_call", side_effect=GitHubError("POST x: HTTP 403 b''")):
+            with self.assertRaises(GitHubError):
+                gh.create_label("o/r", "ckbot", "5319e7", "liga")
+
+
 if __name__ == "__main__":
     unittest.main()

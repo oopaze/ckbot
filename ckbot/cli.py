@@ -251,8 +251,20 @@ def cmd_plugin(args) -> None:
 
 
 # configuração
+def bot_labels(cfg: dict) -> list[tuple[str, str, str]]:
+    """Labels que o ckbot usa num repositório: (nome, cor, descrição)."""
+    return [
+        (cfg.get("label", "ckbot"), "5319e7", "Liga o ckbot nesta issue (só o dono)"),
+        (cfg.get("review_label", "ckbot:review"), "1d76db", "ckbot revisa esta PR (só o dono)"),
+        ("ckbot:aguardando", "fbca04", "ckbot esperando resposta"),
+    ] + [(f"ckbot:{phase}", "c5def5", f"ckbot na fase {phase}") for phase in config.PHASES]
+
+
 def cmd_repo(args) -> None:
     data = config.load()
+    if args.acao in ("add", "remove") and not args.nome:
+        sys.exit(f"uso: ckbot repo {args.acao} dono/repo")
+    gh = GitHub(vault.get("github_token") or "")
     if args.acao == "add":
         cfg = data["repos"].setdefault(args.nome, {"cargos": {}})
         for key, value in (("caminho", args.caminho), ("base", args.base), ("label", args.label),
@@ -260,6 +272,21 @@ def cmd_repo(args) -> None:
             if value:
                 cfg[key] = value
         config.save(data)
+        if gh.token:
+            created = [name for name, color, text in bot_labels(cfg)
+                       if gh.create_label(args.nome, name, color, text)]
+            print(f"labels criadas em {args.nome}: {', '.join(created) or 'nenhuma (já existiam)'}")
+        else:
+            print("sem token do GitHub: rode `ckbot setup` e depois `ckbot repo add` de novo para criar as labels")
+    elif args.acao == "remove":
+        cfg = data["repos"].pop(args.nome, None)
+        if cfg is None:
+            sys.exit(f"{args.nome} não está configurado")
+        config.save(data)
+        if gh.token:
+            for name, _, _ in bot_labels(cfg):
+                gh.delete_label(args.nome, name)
+            print(f"{args.nome} removido; labels do ckbot apagadas do repositório")
     for name, cfg in data["repos"].items():
         print(f"{name}  clone={cfg.get('caminho')}  base={cfg.get('base', 'main')}  "
               f"labels={cfg.get('label', 'ckbot')},{cfg.get('review_label', 'ckbot:review')}")
@@ -482,7 +509,7 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_motor)
 
     p = sub.add_parser("repo", help="repositórios")
-    p.add_argument("acao", choices=("add", "list"))
+    p.add_argument("acao", choices=("add", "remove", "list"))
     p.add_argument("nome", nargs="?")
     p.add_argument("--caminho")
     p.add_argument("--base")

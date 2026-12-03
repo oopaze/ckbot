@@ -77,5 +77,20 @@ class GitHub:
     def add_labels(self, repo: str, number: int, labels: list[str]) -> None:
         self._call("POST", f"/repos/{repo}/issues/{number}/labels", {"labels": labels})
 
+    def create_label(self, repo: str, name: str, color: str, description: str) -> bool:
+        """Cria a label no repositório; False se ela já existia."""
+        try:
+            self._call("POST", f"/repos/{repo}/labels",
+                       {"name": name, "color": color, "description": description})
+        except GitHubError as error:
+            if "HTTP 422" in str(error):  # já existe
+                return False
+            raise
+        return True
+
+    def delete_label(self, repo: str, name: str) -> None:
+        """Apaga a label do repositório (some de todas as issues); 404 é ignorado."""
+        self._call("DELETE", f"/repos/{repo}/labels/{urllib.parse.quote(name, safe='')}")
+
     def remove_label(self, repo: str, number: int, label: str) -> None:
         self._call("DELETE", f"/repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")
