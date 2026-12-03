@@ -14,6 +14,10 @@ ONLY_OWNER = "Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`.
 PHASE_ORDER = list(config.PHASES)
 
 
+def numbers(items) -> str:
+    return ", ".join(f"#{n}" for n in items) or "nenhuma"
+
+
 def model_spec(name: str, model: dict) -> dict:
     return {"id": name, **model}
 
@@ -55,10 +59,14 @@ class Bot:
                 issue["ativa"] = False  # tirar a label pausa; recolocar retoma
                 self.store.save(issue)
                 self.store.log(repo, issue["number"], "pausada")
+        review_label = cfg.get("review_label", "ckbot:review")
+        reviews = self.gh.labeled(repo, review_label)
+        log.info("%s: issues com `%s`: %s · PRs com `%s`: %s", repo, label, numbers(labeled),
+                 review_label, numbers(i["number"] for i in reviews))
         for item in labeled.values():
             self.handle_issue(repo, item, label)
-        for item in self.gh.labeled(repo, cfg.get("review_label", "ckbot:review")):
-            self.handle_review(repo, item, cfg.get("review_label", "ckbot:review"))
+        for item in reviews:
+            self.handle_review(repo, item, review_label)
 
     # Trava das labels
     def owner_labeled(self, repo: str, number: int, label: str) -> bool:
@@ -84,11 +92,14 @@ class Bot:
         number = item["number"]
         issue = self.store.issue(repo, number)
         if issue["fase"] == "pronto":
+            log.info("%s#%s: pronta, nada a fazer", repo, number)
             return  # ponytail: merge/deploy ficam manuais no piloto
         first = False
         if not issue["ativa"]:
             if not self.owner_labeled(repo, number, label):
+                log.info("%s#%s: label não foi posta por um dono; removida", repo, number)
                 return
+            log.info("%s#%s: ativada", repo, number)
             first = issue["ultimo_comentario"] == 0 and issue["fase"] == "triagem"
             issue["ativa"] = True
             self.store.log(repo, number, "ativada")
@@ -98,9 +109,11 @@ class Bot:
             issue["ultimo_comentario"] = max(c["id"] for c in talk)
         if not first and issue["aguardando"] and not with_role:
             self.store.save(issue)  # só conversa sem cargo: guarda e espera
+            log.info("%s#%s: fase %s, aguardando resposta de quem tem cargo", repo, number, issue["fase"])
             return
         notes = self.apply_instructions(repo, issue, with_role)
         if not issue["ativa"]:
+            log.info("%s#%s: pausada por comentário", repo, number)
             return
         self.run_phase(repo, item, issue, talk, notes, first)
 
@@ -153,6 +166,7 @@ class Bot:
             prints=self.data["prints"]["modo"], first=first,
         )
         key = f"{phase}:{name}"
+        log.info("%s#%s: rodando fase %s com %s", repo, number, phase, name)
         try:
             session, reply = self.engines[model["motor"]].run(
                 prompt, model_spec(name, model), cwd, issue["sessoes"].get(key), f"{repo}#{number} {phase}")
@@ -162,11 +176,13 @@ class Bot:
                 notes.append("A assinatura do Claude bateu o limite; esta fase passou para o OpenCode.")
                 self.store.save(issue)
                 return self.run_phase(repo, item, issue, talk, notes, first)
+            log.warning("%s#%s: assinatura do Claude no limite", repo, number)
             self.gh.comment(repo, number, "A assinatura do Claude bateu o limite de uso. Volto quando liberar.")
             issue["aguardando"] = True
             self.store.save(issue)
             return None
         except EngineError as error:
+            log.error("%s#%s: motor falhou na fase %s: %s", repo, number, phase, error)
             self.gh.comment(repo, number, f"O motor falhou nesta fase e parei aqui:\n\n```\n{error}\n```")
             self.store.log(repo, number, "erro", None, {"erro": str(error)})
             issue["aguardando"] = True
@@ -179,6 +195,7 @@ class Bot:
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
         self.store.save(issue)
         self.store.log(repo, number, "passo", None, {"fase": phase, "modelo": name})
+        log.info("%s#%s: fase %s respondida na issue", repo, number, phase)
         return None
 
     # Review por label
@@ -188,6 +205,7 @@ class Bot:
             return
         cfg = config.repo(self.data, repo)
         name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
+        log.info("%s#%s: review com %s", repo, number, name)
         prompt = (
             f"Você é o ckbot. Revise a PR {repo}#{number} com a skill "
             f"`{config.harness(self.data, repo, 'review')}`. Depois passe CADA achado (os seus e os "

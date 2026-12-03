@@ -283,6 +283,11 @@ class BotTest(unittest.TestCase):
         self.assertIn("Modelo de spec: deepseek-v4.1-flash.", gh.posted[-1])
         self.assertIn("@bia (dev)", engine.prompts[-1][0])
 
+    def test_toda_volta_loga_o_que_achou(self):
+        with self.assertLogs("ckbot", "INFO") as logs:
+            self.bot(FakeGitHub(), FakeEngine([])).tick()
+        self.assertIn("issues com `ckbot`: nenhuma", logs.output[0])
+
     def test_tirar_a_label_pausa(self):
         gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
         bot = self.bot(gh, FakeEngine(["ok" + FOOTER_WAIT]))
