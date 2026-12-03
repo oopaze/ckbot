@@ -346,6 +346,16 @@ def cmd_paralelo(args) -> None:
     print(f"paralelo: {data['paralelo'] or 'sem limite'}")
 
 
+def cmd_intervalo(args) -> None:
+    data = config.load()
+    if args.segundos is not None:
+        if args.segundos < 10:
+            sys.exit("mínimo de 10 s (a API do GitHub limita 5.000 chamadas por hora)")
+        data["intervalo_segundos"] = args.segundos
+        config.save(data)
+    print(f"intervalo: {data['intervalo_segundos']} s entre uma olhada no GitHub e outra")
+
+
 def cmd_harness(args) -> None:
     data = config.load()
     target = data["repos"][args.repo].setdefault("harness", {}) if args.repo else data["harness"]
@@ -547,6 +557,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("paralelo", help="quantas issues/PRs ao mesmo tempo (0 = sem limite)")
     p.add_argument("limite", nargs="?", type=int)
     p.set_defaults(func=cmd_paralelo)
+
+    p = sub.add_parser("intervalo", help="segundos entre uma olhada no GitHub e outra (padrão 60)")
+    p.add_argument("segundos", nargs="?", type=int)
+    p.set_defaults(func=cmd_intervalo)
 
     p = sub.add_parser("orquestrador", help="modelo que entende os comentários")
     p.add_argument("nome")
