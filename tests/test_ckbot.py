@@ -52,7 +52,7 @@ class FakeGitHub:
     def remove_label(self, repo, number, label):
         self.removed.append(label)
 
-    pulls = [{"number": 12, "head": {"ref": "7-painel-de-clima"}, "base": {"ref": "main"}}]
+    pulls = []
     merged, tagged = [], []
 
     def pr_for_issue(self, repo, number):
@@ -79,6 +79,7 @@ class FakeEngine:
 
     def run(self, prompt, model, cwd, session=None, title=""):
         self.prompts.append((prompt, model["id"]))
+        self.sessions = getattr(self, "sessions", []) + [session]
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -409,6 +410,7 @@ class BotTest(unittest.TestCase):
         engine = FakeEngine(["Pronto para o merge." + FOOTER_WAIT, reply, *more])
         bot = self.bot(gh, engine)
         bot.tick()
+        gh.pulls = [{"number": 12, "head": {"ref": "7-painel-de-clima"}, "base": {"ref": "main"}}]
         gh.comments_.append(comment(5, author, "pode mergear e gerar a tag"))
         bot.tick()
         return gh, bot
@@ -429,6 +431,23 @@ class BotTest(unittest.TestCase):
                                   "Sigo na fase." + FOOTER_WAIT)
         self.assertEqual(gh.merged, [])
         self.assertTrue(any("só o dono manda o ckbot mergear" in b for b in gh.posted))
+
+    def test_pr_aberta_ganha_review_em_sessao_nova(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        gh.pulls = [{"number": 12, "head": {"ref": "7-painel-de-clima"}, "base": {"ref": "main"}}]
+        engine = FakeEngine(["PR aberta." + FOOTER_WAIT, '{"instrucoes": []}', "Sigo." + FOOTER_WAIT])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        self.assertEqual(gh.added.count("ckbot:review"), 1)
+        self.assertIn("PR #12 está aberta", gh.posted[-1])
+        gh.comments_.append(comment(6, "ana", "segue"))
+        bot.tick()
+        self.assertEqual(gh.added.count("ckbot:review"), 1)  # uma vez por PR
+        # o review da label: sessão nova, mesmo com a issue tendo sessão
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        review = FakeEngine(["ok"])
+        self.bot(FakeGitHub(issues=[pr], events=[labeled("ckbot-app", "ckbot:review")]), review).tick()
+        self.assertEqual(review.sessions, [None])  # e a label do próprio bot vale
 
     def test_proxima_tag(self):
         from ckbot.runner import next_tag

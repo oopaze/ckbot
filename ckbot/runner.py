@@ -163,6 +163,8 @@ class Bot:
     # Trava das labels
     def owner_labeled(self, repo: str, number: int, label: str, action: str = "label") -> bool:
         allowed, who = access.label_allowed(self.data, repo, self.gh.events(repo, number), label, action)
+        if not allowed and action == "review" and (who or "").lower() == self.me:
+            allowed = True  # o próprio bot pediu o review da PR que abriu
         if not allowed:
             self.gh.remove_label(repo, number, label)
             text = ONLY_REVIEWERS if action == "review" else ONLY_OWNER
@@ -250,6 +252,18 @@ class Bot:
         self.store.log(repo, issue["number"], "instrucoes", None, {"validas": valid, "avisos": notes})
         return notes
 
+    def request_review(self, repo: str, number: int, issue: dict) -> None:
+        """PR nova da issue: coloca a label de review uma vez (o review roda na volta seguinte)."""
+        pr = self.gh.pr_for_issue(repo, number)
+        if pr is None or issue.get("pr") == pr["number"]:
+            return
+        issue["pr"] = pr["number"]
+        label = config.repo(self.data, repo).get("review_label", "ckbot:review")
+        self.gh.add_labels(repo, pr["number"], [label])
+        self.gh.comment(repo, number, f"**ckbot** · a PR #{pr['number']} está aberta e coloquei `{label}` "
+                        "nela: o review roda numa sessão nova, sem o contexto desta issue.")
+        log.info("%s#%s: review pedido na PR #%s", repo, number, pr["number"])
+
     def merge_and_tag(self, repo: str, number: int, tag: str) -> bool:
         """Merge da PR da issue e, se pedido, tag e release; comenta cada passo na issue."""
         say = lambda text: self.gh.comment(repo, number, f"**ckbot** · {text}")  # noqa: E731
@@ -335,6 +349,7 @@ class Bot:
         self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
         issue["sessoes"][key] = session
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
+        self.request_review(repo, number, issue)
         self.store.save(issue)
         self.store.log(repo, number, "passo", None, {"fase": phase, "modelo": name, "motor": model["motor"],
                                                       "sessao": session, "cwd": cwd})
@@ -361,8 +376,9 @@ class Bot:
         )
         session = None
         try:
+            # sessão sempre nova (session=None): review cru, sem herdar nada de quem escreveu a PR
             session, reply = self.with_feedback(repo, number, "revisando a PR", lambda: self.engines[model["motor"]].run(
-                prompt, model_spec(name, model), cfg["caminho"], title=f"{repo}#{number} review"))
+                prompt, model_spec(name, model), cfg["caminho"], None, f"{repo}#{number} review"))
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
         self.gh.comment(repo, number, f"**ckbot** · review · `{name}` · sessão `{session}`\n\n{reply}")
