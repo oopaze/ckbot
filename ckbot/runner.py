@@ -376,7 +376,7 @@ class Bot:
         state = self.store.pull_request(repo, number)
         if not state["ativa"]:
             state.update(ativa=True, autor=author)
-            if state["fase"] == "bloqueado":
+            if state["fase"] in ("bloqueado", "parado", "concluido"):
                 state.update(rodadas=0,
                              fase="corrigindo" if babysit.pending(state["achados"]) else "limpo")
             self.store.log(repo, number, "babysit_ativado", who)
