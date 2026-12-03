@@ -109,7 +109,12 @@ Bug pula mock e vai de triagem para `dev-triagem-de-bug`; padrão conhecido usa
 O GitHub não deixa restringir quem coloca label, então a trava é do bot: ele confere no
 histórico de eventos (`GET /repos/{o}/{r}/issues/{n}/events`, evento `labeled`, campo `actor`)
 quem colocou. Se não tem o cargo certo (dono para ativar; dono ou dev para review), tira a label
-e comenta. Merge: o ckbot não faz, de ninguém.
+e comenta.
+
+**Merge e tag, só do dono:** o dono escreve na issue ("mergeia e gera a tag"); o orquestrador
+entende, o código confere o cargo e o ckbot mergeia a PR da issue (branch `{n}-...`) pela API,
+cria a tag (a pedida ou o próximo patch) e a release, comentando cada passo. Pedido de outro
+cargo recebe "só o dono manda o ckbot mergear". O modelo nunca mergeia.
 
 ## Cargos
 

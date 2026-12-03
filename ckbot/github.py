@@ -95,5 +95,27 @@ class GitHub:
         """Apaga a label do repositório (some de todas as issues); 404 é ignorado."""
         self._call("DELETE", f"/repos/{repo}/labels/{urllib.parse.quote(name, safe='')}")
 
+    def pr_for_issue(self, repo: str, number: int) -> dict | None:
+        """PR aberta da issue: a branch do ckbot é `{número}-{slug}`."""
+        for pr in self._pages(f"/repos/{repo}/pulls", {"state": "open"}):
+            if pr["head"]["ref"].startswith(f"{number}-"):
+                return pr
+        return None
+
+    def merge_pr(self, repo: str, number: int, method: str = "merge") -> str:
+        """Mergeia a PR e devolve o SHA do merge."""
+        return self._call("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": method})["sha"]
+
+    def tags(self, repo: str) -> list[str]:
+        return [t["name"] for t in self._pages(f"/repos/{repo}/tags")]
+
+    def create_tag(self, repo: str, tag: str, sha: str) -> None:
+        self._call("POST", f"/repos/{repo}/git/refs", {"ref": f"refs/tags/{tag}", "sha": sha})
+
+    def create_release(self, repo: str, tag: str) -> str:
+        """Release da tag com as notas geradas pelo GitHub; devolve o link."""
+        return self._call("POST", f"/repos/{repo}/releases",
+                          {"tag_name": tag, "name": tag, "generate_release_notes": True})["html_url"]
+
     def remove_label(self, repo: str, number: int, label: str) -> None:
         self._call("DELETE", f"/repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")

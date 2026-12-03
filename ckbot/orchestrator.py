@@ -20,7 +20,10 @@ Instruções possíveis:
   com ou sem effort (ex.: "opus com effort max na spec");
 - mudar só o effort de uma ou mais fases (ex.: "sobe o effort da execução", "effort baixo no
   plano"): low, medium, high, xhigh ou max;
-- pausar o bot; retomar; pular uma fase (ex.: "pula o mock").
+- pausar o bot; retomar; pular uma fase (ex.: "pula o mock");
+- mergear a PR da issue, com ou sem tag (ex.: "pode mergear", "mergeia e gera a tag",
+  "mergeia e tagueia v1.4.0"). "tag": a versão pedida, "proxima" se pediu tag sem dizer qual,
+  vazio se não pediu tag.
 
 Modelos disponíveis (use exatamente estes nomes): {models}
 Fases: {phases}
@@ -33,7 +36,8 @@ Responda APENAS com JSON:
 {{"instrucoes": [{{"tipo": "modelo", "modelo": "<nome>", "esforco": "<effort ou vazio>", "fases": ["<fase>"], "autor": "<login>"}},
                  {{"tipo": "esforco", "esforco": "<effort>", "fases": ["<fase>"], "autor": "<login>"}},
                  {{"tipo": "pausar", "autor": "<login>"}},
-                 {{"tipo": "pular", "fase": "<fase>", "autor": "<login>"}}],
+                 {{"tipo": "pular", "fase": "<fase>", "autor": "<login>"}},
+                 {{"tipo": "merge", "tag": "<vX.Y.Z, proxima ou vazio>", "autor": "<login>"}}],
  "pedido_fora_da_lista": "<modelo pedido que não está na lista, ou vazio>"}}
 Sem instrução nenhuma: {{"instrucoes": [], "pedido_fora_da_lista": ""}}. "fases" vazio = fase atual."""
 
@@ -80,6 +84,11 @@ def validate(raw: dict, data: dict, repo: str, phase: str, available_engines: se
                 notes.append(f"Effort \"{effort}\" não existe; use low, medium, high, xhigh ou max.")
             else:
                 valid.append({"tipo": "esforco", "esforco": effort, "fases": item.get("fases") or [phase]})
+        elif kind == "merge":
+            if access.can(data, repo, author, "merge"):
+                valid.append({"tipo": "merge", "tag": (item.get("tag") or "").strip()})
+            else:
+                notes.append(f"@{author}: só o dono manda o ckbot mergear.")
         elif kind in ("pausar", "retomar", "pular"):
             if access.can(data, repo, author, "aprovar"):
                 valid.append({k: v for k, v in item.items() if k != "autor"})

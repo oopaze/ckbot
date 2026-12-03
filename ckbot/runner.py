@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
@@ -40,6 +41,15 @@ def from_bot(data: dict, repo: str, me: str, comment: dict) -> bool:
         return False
     # conta só do bot: tudo dela é do bot; conta de gente (token pessoal): só o que tem cara de bot
     return config.role_of(data, repo, me) is None or body.lstrip().startswith(OLD_BOT)
+
+
+def next_tag(tags: list[str]) -> str:
+    """Próximo patch depois da maior tag `vX.Y.Z` (por número); sem tags, v0.1.0."""
+    found = [tuple(map(int, m.groups())) for m in (re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t) for t in tags) if m]
+    if not found:
+        return "v0.1.0"
+    major, minor, patch = max(found)
+    return f"v{major}.{minor}.{patch + 1}"
 
 
 def numbers(items) -> str:
@@ -174,9 +184,6 @@ class Bot:
     def handle_issue(self, repo: str, item: dict, label: str) -> None:
         number = item["number"]
         issue = self.store.issue(repo, number)
-        if issue["fase"] == "pronto":
-            log.info("%s#%s: pronta, nada a fazer", repo, number)
-            return  # ponytail: merge/deploy ficam manuais no piloto
         first = False
         if not issue["ativa"]:
             if not self.owner_labeled(repo, number, label):
@@ -198,6 +205,12 @@ class Bot:
         notes = self.apply_instructions(repo, issue, with_role)
         if not issue["ativa"]:
             log.info("%s#%s: pausada por comentário", repo, number)
+            return
+        if issue["fase"] == "pronto":  # só merge (pedido do dono) acontece aqui
+            if notes:
+                self.gh.comment(repo, number, "**ckbot**\n\n" + "".join(f"> {n}\n" for n in notes))
+            log.info("%s#%s: pronta, nada a fazer", repo, number)
+            self.store.save(issue)
             return
         self.run_phase(repo, item, issue, talk, notes, first)
 
@@ -223,6 +236,11 @@ class Bot:
                 issue["ativa"] = False
                 self.gh.remove_label(repo, issue["number"], config.repo(self.data, repo).get("label", "ckbot"))
                 self.gh.comment(repo, issue["number"], "Pausado. Recoloque a label para retomar.")
+            elif item["tipo"] == "merge":
+                self.store.save(issue)
+                if self.merge_and_tag(repo, issue["number"], item["tag"]):  # troca as labels para pronto
+                    step.apply_footer(self.gh, repo, issue["number"], issue,
+                                      {"fase": "pronto", "proxima": None, "aguardando": False})
             elif item["tipo"] == "pular" and item.get("fase") in PHASE_ORDER:
                 position = PHASE_ORDER.index(item["fase"])
                 if issue["fase"] == item["fase"] and position + 1 < len(PHASE_ORDER):
@@ -231,6 +249,38 @@ class Bot:
         self.store.save(issue)
         self.store.log(repo, issue["number"], "instrucoes", None, {"validas": valid, "avisos": notes})
         return notes
+
+    def merge_and_tag(self, repo: str, number: int, tag: str) -> bool:
+        """Merge da PR da issue e, se pedido, tag e release; comenta cada passo na issue."""
+        say = lambda text: self.gh.comment(repo, number, f"**ckbot** · {text}")  # noqa: E731
+        pr = self.gh.pr_for_issue(repo, number)
+        if pr is None:
+            say(f"não achei PR aberta desta issue (branch `{number}-...`). Nada mergeado.")
+            return False
+        say(f"mergeando a PR #{pr['number']} (`{pr['head']['ref']}` → `{pr['base']['ref']}`)...")
+        log.info("%s#%s: mergeando a PR #%s", repo, number, pr["number"])
+        try:
+            sha = self.gh.merge_pr(repo, pr["number"], config.repo(self.data, repo).get("merge_metodo", "merge"))
+        except Exception as error:  # noqa: BLE001 - conflito, check falhando, revisão pendente
+            say(f"o GitHub recusou o merge da PR #{pr['number']}:\n\n```\n{error}\n```")
+            return False
+        say(f"PR #{pr['number']} mergeada (`{sha[:7]}`).")
+        self.store.log(repo, number, "merge", None, {"pr": pr["number"], "sha": sha})
+        if not tag:
+            return True
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+            tag = next_tag(self.gh.tags(repo))
+        say(f"criando a tag `{tag}` em `{sha[:7]}` e a release...")
+        try:
+            self.gh.create_tag(repo, tag, sha)
+            link = self.gh.create_release(repo, tag)
+        except Exception as error:  # noqa: BLE001 - tag que já existe, token sem permissão
+            say(f"o merge entrou, mas a tag `{tag}` falhou:\n\n```\n{error}\n```")
+            return True
+        say(f"tag `{tag}` e release criadas: {link}")
+        self.store.log(repo, number, "tag", None, {"tag": tag, "sha": sha})
+        log.info("%s#%s: tag %s criada", repo, number, tag)
+        return True
 
     def ask_orchestrator(self, prompt: str) -> str:
         name = self.data["orquestrador"]

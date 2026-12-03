@@ -10,7 +10,8 @@ para e só anda quando chega a resposta de quem tem cargo no repositório.
 > **Estado:** piloto (v0.1). Spec em
 > [`docs/specs/2026-12-02-ckbot-design.md`](docs/specs/2026-12-02-ckbot-design.md) e plano em
 > [`docs/plans/2026-12-02-ckbot-piloto-plano.md`](docs/plans/2026-12-02-ckbot-piloto-plano.md).
-> No piloto, merge e deploy continuam manuais: aprovado o Gate 2, o bot avisa que a PR está pronta.
+> Aprovado o Gate 2, o bot avisa que a PR está pronta. Só o **dono** manda mergear, escrevendo na
+> issue ("mergeia e gera a tag"): o ckbot mergeia, cria a tag e a release e comenta cada passo.
 
 ## Como funciona
 

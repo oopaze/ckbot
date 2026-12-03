@@ -19,7 +19,8 @@ comentário na issue e só volta a chamar você quando alguém com cargo respond
    para você.
 4. **Gates:** o **Gate 1** (spec e plano) e o **Gate 2** (prints da validação) só passam com
    aprovação explícita de dono ou dev. Sem aprovação, a fase fica aguardando.
-5. **Nunca faça merge nem deploy.** Aprovado o Gate 2, diga que a PR está pronta para o merge.
+5. **Nunca faça merge, tag nem deploy.** Aprovado o Gate 2, diga que a PR está pronta. Quem
+   mergeia e gera a tag é o próprio ckbot, quando o **dono** pedir na issue.
 6. **Branch e commits:** trabalhe no workspace e na branch que o prompt indicar; commits no padrão
    do projeto (`AGENTS.md`/`CLAUDE.md` vencem); `git push` depois de cada commit.
 7. **Prints:** pelo canal do prompt. `wasabi` → skill `mostrar-prints` e links presignados;

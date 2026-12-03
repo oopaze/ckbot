@@ -52,6 +52,25 @@ class FakeGitHub:
     def remove_label(self, repo, number, label):
         self.removed.append(label)
 
+    pulls = [{"number": 12, "head": {"ref": "7-painel-de-clima"}, "base": {"ref": "main"}}]
+    merged, tagged = [], []
+
+    def pr_for_issue(self, repo, number):
+        return next((p for p in self.pulls if p["head"]["ref"].startswith(f"{number}-")), None)
+
+    def merge_pr(self, repo, number, method="merge"):
+        self.merged = self.merged + [number]
+        return "abc1234def"
+
+    def tags(self, repo):
+        return ["v0.1.9", "v0.1.10", "nada"]
+
+    def create_tag(self, repo, tag, sha):
+        self.tagged = self.tagged + [(tag, sha)]
+
+    def create_release(self, repo, tag):
+        return f"https://github.com/{repo}/releases/tag/{tag}"
+
 
 class FakeEngine:
     def __init__(self, replies):
@@ -384,6 +403,37 @@ class BotTest(unittest.TestCase):
         self.bot(gh, engine).tick()
         self.assertEqual(len(engine.prompts), 1)
         self.assertIn("dono** ou **dev", gh.posted[0])
+
+    def merge_flow(self, author, reply, *more):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine(["Pronto para o merge." + FOOTER_WAIT, reply, *more])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        gh.comments_.append(comment(5, author, "pode mergear e gerar a tag"))
+        bot.tick()
+        return gh, bot
+
+    def test_dono_manda_mergear_e_taguear(self):
+        gh, bot = self.merge_flow("ana", '{"instrucoes": [{"tipo": "merge", "tag": "proxima", "autor": "ana"}]}')
+        self.assertEqual(gh.merged, [12])
+        self.assertEqual(gh.tagged, [("v0.1.11", "abc1234def")])
+        steps = [b for b in gh.posted if "mergea" in b or "tag" in b]
+        self.assertIn("mergeando a PR #12", steps[0])
+        self.assertIn("PR #12 mergeada (`abc1234`)", steps[1])
+        self.assertIn("releases/tag/v0.1.11", gh.posted[-1])
+        self.assertEqual(bot.store.issue(REPO, 7)["fase"], "pronto")
+        self.assertIn("ckbot:pronto", gh.added)
+
+    def test_dev_nao_manda_mergear(self):
+        gh, bot = self.merge_flow("bia", '{"instrucoes": [{"tipo": "merge", "tag": "", "autor": "bia"}]}',
+                                  "Sigo na fase." + FOOTER_WAIT)
+        self.assertEqual(gh.merged, [])
+        self.assertTrue(any("só o dono manda o ckbot mergear" in b for b in gh.posted))
+
+    def test_proxima_tag(self):
+        from ckbot.runner import next_tag
+        self.assertEqual(next_tag(["v1.2.9", "v1.10.0", "x"]), "v1.10.1")
+        self.assertEqual(next_tag([]), "v0.1.0")
 
 
 class LabelsTest(unittest.TestCase):
