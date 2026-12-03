@@ -37,6 +37,22 @@ create table if not exists log (
   quem text,
   detalhe text
 );
+create table if not exists pull_requests (
+  repo text not null,
+  number integer not null,
+  ativa integer not null default 1,
+  fase text not null default 'aguardando_review',
+  head_sha text,
+  reviewed_sha text,
+  sessao text,
+  modelo text,
+  rodadas integer not null default 0,
+  falhas integer not null default 0,
+  autor text,
+  achados text not null default '[]',
+  atualizada real not null,
+  primary key (repo, number)
+);
 """
 
 
@@ -104,6 +120,45 @@ class Store:
         with self.lock:
             row = self.db.execute("select number from issues where repo = ? and pr = ?", (repo, pr)).fetchone()
             return row["number"] if row else None
+
+    def pull_request(self, repo: str, number: int) -> dict:
+        with self.lock:
+            row = self.db.execute(
+                "select * from pull_requests where repo = ? and number = ?", (repo, number)
+            ).fetchone()
+            if row is None:
+                return {
+                    "repo": repo, "number": number, "ativa": False, "fase": "aguardando_review",
+                    "head_sha": None, "reviewed_sha": None, "sessao": None, "modelo": None,
+                    "rodadas": 0, "falhas": 0, "autor": None, "achados": [],
+                }
+            data = dict(row)
+            data["ativa"] = bool(data["ativa"])
+            data["achados"] = json.loads(data["achados"] or "[]")
+            return data
+
+    def save_pull_request(self, pr: dict) -> None:
+        with self.lock:
+            self.db.execute(
+                """insert into pull_requests (repo, number, ativa, fase, head_sha, reviewed_sha,
+                     sessao, modelo, rodadas, falhas, autor, achados, atualizada)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   on conflict (repo, number) do update set
+                     ativa = excluded.ativa, fase = excluded.fase, head_sha = excluded.head_sha,
+                     reviewed_sha = excluded.reviewed_sha, sessao = excluded.sessao,
+                     modelo = excluded.modelo, rodadas = excluded.rodadas, falhas = excluded.falhas,
+                     autor = excluded.autor, achados = excluded.achados, atualizada = excluded.atualizada""",
+                (pr["repo"], pr["number"], int(pr["ativa"]), pr["fase"], pr.get("head_sha"),
+                 pr.get("reviewed_sha"), pr.get("sessao"), pr.get("modelo"), int(pr.get("rodadas", 0)),
+                 int(pr.get("falhas", 0)), pr.get("autor"),
+                 json.dumps(pr.get("achados") or [], ensure_ascii=False), time.time()),
+            )
+            self.db.commit()
+
+    def active_pull_requests(self) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("select repo, number from pull_requests where ativa = 1").fetchall()
+            return [self.pull_request(row["repo"], row["number"]) for row in rows]
 
     def last_event(self, repo: str, number: int, eventos: tuple) -> tuple[str, float, dict] | None:
         """(evento, quando, detalhe) do mais recente entre `eventos`."""
