@@ -72,8 +72,8 @@ GitHub (issues, comentários, labels, PRs)
   meio de uma fase abre sessão nova com o resumo da anterior.
 - **Workspace:** uma worktree por issue (`<repo>/.ckbot/worktrees/<n>-<slug>`), branch
   `{n}-{slug}`. Issues correm em paralelo até o limite configurado (`ckbot paralelo N`; padrão 0 = sem limite).
-  Cada passo avisa na issue ao começar (fase, modelo, skill, branch), a cada `feedback_minutos`
-  (padrão 5) enquanto roda e com o resultado ao terminar.
+  Cada passo avisa na issue ao começar (fase, modelo, skill, branch) e responde com o resultado
+  ao terminar. O review avisa na PR e na issue de onde ela saiu, ao começar e ao terminar.
 
 ## Fases (label de estado na issue)
 

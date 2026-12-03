@@ -96,6 +96,11 @@ class Store:
             rows = self.db.execute("select repo, number from issues where ativa = 1").fetchall()
             return [self.issue(row["repo"], row["number"]) for row in rows]
 
+    def issue_for_pr(self, repo: str, pr: int) -> int | None:
+        with self.lock:
+            row = self.db.execute("select number from issues where repo = ? and pr = ?", (repo, pr)).fetchone()
+            return row["number"] if row else None
+
     def logged(self, repo: str, number: int, evento: str, detalhe=None) -> bool:
         with self.lock:
             return self.db.execute(

@@ -316,17 +316,21 @@ class BotTest(unittest.TestCase):
             self.bot(FakeGitHub(), FakeEngine([])).tick()
         self.assertIn("issues com `ckbot`: nenhuma", logs.output[0])
 
-    def test_avisa_enquanto_a_fase_demora(self):
-        class Slow(FakeEngine):
-            def run(self, *a, **k):
-                time.sleep(0.3)
-                return super().run(*a, **k)
-        d = data()
-        d["feedback_minutos"] = 0.001  # 0,06 s
-        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
-        self.bot(gh, Slow(["ok" + FOOTER_WAIT]), d).tick()
-        self.assertTrue(any("ainda entendendo a issue" in body for body in gh.posted))
-        self.assertTrue(gh.posted[-1].startswith("**ckbot** · fase `triagem`"))
+    def test_review_avisa_na_pr_e_na_issue(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:review")])
+        gh.targets = []
+        gh.comment = lambda repo, number, body: (gh.targets.append((number, body)), {"id": 1})[1]
+        bot = self.bot(gh, FakeEngine(["ok"]))
+        issue = bot.store.issue(REPO, 7)
+        issue.update(ativa=True, fase="validacao", pr=12)
+        bot.store.save(issue)
+        bot.tick()
+        on_issue = [b for n, b in gh.targets if n == 7]
+        self.assertIn("revisando a PR #12", on_issue[0])
+        self.assertIn("review da PR #12 terminou", on_issue[1])
+        self.assertIn("revisando a PR", [b for n, b in gh.targets if n == 12][0])
+        self.assertFalse(any("ainda" in b for _, b in gh.targets))  # sem aviso de 5 em 5 min
 
     def test_issues_rodam_em_paralelo(self):
         both = threading.Barrier(2, timeout=2)  # só passa se as duas fases rodarem juntas

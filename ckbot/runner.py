@@ -104,26 +104,6 @@ class Bot:
         self.running[key] = thread
         thread.start()
 
-    def with_feedback(self, repo: str, number: int, what: str, fn):
-        """Roda `fn` avisando na issue a cada `feedback_minutos` (padrão 5) enquanto não termina."""
-        every = float(self.data.get("feedback_minutos", 5)) * 60
-        started = time.monotonic()
-        done = threading.Event()
-
-        def beat():
-            while not done.wait(every):
-                minutes = int((time.monotonic() - started) // 60)
-                try:
-                    self.gh.comment(repo, number, f"**ckbot** · ainda {what} ({minutes} min). Sigo avisando.")
-                except Exception:  # noqa: BLE001 - aviso perdido não para o passo
-                    log.exception("%s#%s: aviso de andamento falhou", repo, number)
-
-        threading.Thread(target=beat, daemon=True).start()
-        try:
-            return fn()
-        finally:
-            done.set()
-
     def run_forever(self, plugin_paths=()) -> None:
         every = self.data.get("atualizar_a_cada_minutos", 10) * 60
         started_at = update.head(update.ROOT)
@@ -344,12 +324,11 @@ class Bot:
         effort = f" · effort `{model['esforco']}`" if model.get("esforco") else ""
         doing = DOING.get(phase, f"na fase {phase}")
         self.gh.comment(repo, number, f"**ckbot** · começando a fase `{phase}`: {doing}. Modelo `{name}`"
-                        f"{effort}, skill `{skill}`, branch `{branch}`. Aviso aqui a cada "
-                        f"{self.data.get('feedback_minutos', 5)} min até terminar.")
+                        f"{effort}, skill `{skill}`, branch `{branch}`. Respondo aqui quando terminar.")
         started = time.monotonic()
         try:
-            session, reply = self.with_feedback(repo, number, f"{doing} (fase `{phase}`)", lambda: self.engines[model["motor"]].run(
-                prompt, model_spec(name, model), cwd, issue["sessoes"].get(key), f"{repo}#{number} {phase}"))
+            session, reply = self.engines[model["motor"]].run(
+                prompt, model_spec(name, model), cwd, issue["sessoes"].get(key), f"{repo}#{number} {phase}")
         except LimitReached:
             if self.data["claude"].get("ao_bater_limite") == "opencode" and "opencode" in self.engines:
                 issue["modelos"][phase] = next(n for n, m in self.data["modelos"].items() if m["motor"] == "opencode")
@@ -389,8 +368,12 @@ class Bot:
         name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
         log.info("%s#%s: review com %s", repo, number, name)
         self.store.log(repo, number, "review_inicio", None, {"modelo": name})  # o `ckbot status` vê rodando
-        self.gh.comment(repo, number, f"**ckbot** · começando o review com `{name}`: reviso a PR e passo "
-                        f"cada achado pelo refutar. Aviso aqui a cada {self.data.get('feedback_minutos', 5)} min.")
+        issue_number = self.store.issue_for_pr(repo, number)  # a issue de onde a PR saiu, se foi o ckbot
+        self.gh.comment(repo, number, f"**ckbot** · revisando a PR com `{name}` numa sessão nova: reviso e passo "
+                        "cada achado pelo refutar. Respondo aqui quando terminar.")
+        if issue_number:
+            self.gh.comment(repo, issue_number, f"**ckbot** · revisando a PR #{number} com `{name}` numa sessão "
+                            "nova. O relatório sai na PR.")
         prompt = (
             f"Você é o ckbot. Revise a PR {repo}#{number} com a skill "
             f"`{config.harness(self.data, repo, 'review')}`. Depois passe CADA achado (os seus e os "
@@ -402,12 +385,14 @@ class Bot:
         session = None
         try:
             # sessão sempre nova (session=None): review cru, sem herdar nada de quem escreveu a PR
-            session, reply = self.with_feedback(repo, number, "revisando a PR", lambda: self.engines[model["motor"]].run(
-                prompt, model_spec(name, model), cfg["caminho"], None, f"{repo}#{number} review"))
+            session, reply = self.engines[model["motor"]].run(
+                prompt, model_spec(name, model), cfg["caminho"], None, f"{repo}#{number} review")
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
         self.gh.comment(repo, number, f"**ckbot** · review · `{name}` · sessão `{session}`\n\n{reply}")
         self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
         self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name, "motor": model["motor"],
                                                        "sessao": session, "cwd": cfg["caminho"]})
+        if issue_number:
+            self.gh.comment(repo, issue_number, f"**ckbot** · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])
