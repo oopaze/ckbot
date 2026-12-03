@@ -118,6 +118,8 @@ Enquanto a label estiver lá:
 - o ciclo review → correção → review não tem limite de rodadas (`babysit_rodadas` no perfil põe um
   teto, se quiser); para quando uma rodada termina sem commit e com achado pendente (espera uma
   pessoa), quando a label é removida ou quando a PR fecha;
+- quando a PR fica sem achado pendente nem pergunta aberta, ganha a label `ckbot:pronto`
+  (`ready_label` na config do repo troca o nome); perde a label se um achado novo reabrir o ciclo;
 - nunca faz merge, tag ou deploy.
 
 As labels do ckbot são criadas sozinhas na primeira volta do `ckbot run` (e também por

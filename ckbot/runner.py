@@ -128,7 +128,9 @@ class Bot:
         self.git_lock = threading.Lock()
         self.authors: dict[str, tuple[str, str]] = {}
         self.labels_ready: set[str] = set()  # labels do repositório já conferidas neste processo
-        self.nbflow = nbflow.NbFlow(self)  # fluxo do perfil autopilot (fila do nb-powers)
+        self.nbflow = nbflow.NbFlow(self)
+        self.ready_marked: set[tuple] = set()  # PRs do babysit com a label de pronto (neste processo)
+        self.ready_seen: set[tuple] = set()    # PRs já conferidas neste processo  # fluxo do perfil autopilot (fila do nb-powers)
         self.draining = False  # versão nova esperando: não começa passo novo até os atuais acabarem  # `git worktree add` no mesmo clone não pode ser simultâneo
 
     # Idioma do perfil do repositório (texts.py)
@@ -429,6 +431,28 @@ class Bot:
         return notes
 
     def handle_babysit(self, repo: str, item: dict, label: str) -> None:
+        self.babysit_step(repo, item, label)
+        self.sync_ready_label(repo, item["number"])
+
+    def sync_ready_label(self, repo: str, number: int) -> None:
+        """PR do babysit sem achado pendente nem pergunta aberta ganha a label de pronto; perde
+        quando um achado novo ou um commit novo reabre o ciclo. Só chama o GitHub na transição."""
+        state = self.store.pull_request(repo, number)
+        if not state.get("ativa"):
+            return
+        ready_label = config.repo(self.data, repo).get("ready_label", "ckbot:pronto")
+        key = (repo, number)
+        if state.get("fase") == "limpo":
+            if key not in self.ready_marked:
+                self.gh.add_labels(repo, number, [ready_label])
+                self.ready_marked.add(key)
+                self.store.log(repo, number, "babysit_pronto")
+        elif key in self.ready_marked or key not in self.ready_seen:
+            self.gh.remove_label(repo, number, ready_label)  # 404 (não estava lá) é ignorado
+            self.ready_marked.discard(key)
+        self.ready_seen.add(key)
+
+    def babysit_step(self, repo: str, item: dict, label: str) -> None:
         number = item["number"]
         cfg = config.repo(self.data, repo)
         pr = self.gh.pr(repo, number)

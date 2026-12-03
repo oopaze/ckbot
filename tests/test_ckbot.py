@@ -563,6 +563,9 @@ class BotTest(unittest.TestCase):
         with mock.patch("ckbot.step.ensure_pr_worktree", return_value=("/tmp/pr-wt", "ckbot/pr-12")):
             bot.tick()
         self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "limpo")
+        self.assertEqual(gh.added.count("ckbot:pronto"), 1)  # PR sem achado: label de pronto
+        bot.tick()
+        self.assertEqual(gh.added.count("ckbot:pronto"), 1)  # só na transição, não a cada volta
 
     def test_fixer_reusa_a_sessao_na_segunda_rodada(self):
         pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
@@ -1128,6 +1131,23 @@ class PullRequestStoreTest(unittest.TestCase):
 
 @mock.patch("ckbot.step.set_author", lambda cwd, name, email: None)
 class BabysitCycleTest(unittest.TestCase):
+    def test_pronto_sai_quando_um_achado_novo_reabre_o_ciclo(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "s1", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = []
+        engine = FakeEngine(['```json\n{"achados": []}\n```',
+                             '```json\n{"achados": [{"severidade": "alta", "arquivo": "a.py", "linha": 3, '
+                             '"titulo": "x", "detalhe": "y"}]}\n```'])
+        bot = Bot(data(), Store(":memory:"), gh, {"opencode": engine}, "ckbot-app")
+        with mock.patch("ckbot.step.ensure_pr_worktree", return_value=("/tmp/pr-wt", "ckbot/pr-12")):
+            bot.tick()
+            self.assertIn("ckbot:pronto", gh.added)
+            pr["head"]["sha"] = "s2"  # commit novo: novo review, que acha um problema
+            bot.tick()
+        self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "corrigindo")
+        self.assertIn("ckbot:pronto", gh.removed)
+
     def test_ciclo_label_review_fix_limpo(self):
         pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
               "user": {"login": "ana"}, "head": {"ref": "x", "sha": "s1", "repo": {"full_name": REPO}}}
@@ -1145,6 +1165,7 @@ class BabysitCycleTest(unittest.TestCase):
         with mock.patch("ckbot.step.ensure_pr_worktree", return_value=("/tmp/pr-wt", "ckbot/pr-12")):
             bot.tick()      # review + achado
             self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "corrigindo")
+            self.assertNotIn("ckbot:pronto", gh.added)  # com achado pendente, não está pronta
             bot.tick()      # fixer
             self.assertTrue(bot.store.pull_request(REPO, 12)["sessao"])
             gh.threads = [{"id": "PRRT_1", "isResolved": True, "comments": {"nodes": [
@@ -1156,6 +1177,7 @@ class BabysitCycleTest(unittest.TestCase):
             bot.tick()      # re-review limpo
         state = bot.store.pull_request(REPO, 12)
         self.assertEqual(state["fase"], "limpo")
+        self.assertIn("ckbot:pronto", gh.added)  # o ciclo terminou limpo: pronta
         self.assertEqual(state["head_sha"], "s2")
         self.assertEqual(gh.merged, [])
         self.assertEqual(gh.tagged, [])

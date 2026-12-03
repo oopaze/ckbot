@@ -26,7 +26,9 @@ def bot_labels(cfg: dict) -> list[tuple[str, str, str]]:
         (cfg.get("review_label", "ckbot:review"), "1d76db", "ckbot revisa esta PR (dono ou dev)"),
         ("ckbot:aguardando", "fbca04", "ckbot esperando resposta"),
         (cfg.get("babysit_label", "ckbot:babysit"), "0e8a16", "ckbot acompanha esta PR (dono/dev)"),
-    ] + [(f"ckbot:{phase}", "c5def5", f"ckbot na fase {phase}") for phase in PHASES]
+    ] + [(f"ckbot:{phase}", "c5def5", f"ckbot na fase {phase}") for phase in PHASES if phase != "pronto"] + [
+        (cfg.get("ready_label", "ckbot:pronto"), "2ea44f", "Pronta: issue no fim do ciclo ou PR sem achados pendentes"),
+    ]
 
 # Skill de cada evento; padrão dev-powers (spec, seção "Harness por evento").
 DEFAULT_HARNESS = {
