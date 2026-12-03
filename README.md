@@ -71,6 +71,7 @@ ckbot repo remove dono/repo                           # tira da config e apaga a
 ckbot cargo add seu-login dono --repo dono/repo      # dono | dev | revisor
 ckbot modelo add opus --motor claude --esforco high --fases brainstorm,spec,review
 ckbot orquestrador sonnet                             # quem entende os comentários
+ckbot paralelo 3                                      # issues ao mesmo tempo (0 = sem limite, o padrão)
 ckbot plugin add superpowers --git obra/superpowers  # ou --path /pasta ou --marketplace
 ckbot harness set plano writing-plans --repo dono/repo
 ckbot status                                          # issues, fase, modelos, quem está aguardando

@@ -1,4 +1,6 @@
 import copy
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -264,7 +266,8 @@ class BotTest(unittest.TestCase):
         self.assertIn("Quero um painel.", prompt)
         self.assertEqual(model, "deepseek-v4.1-flash")
         self.assertIn("já estou olhando", gh.posted[0])  # aviso antes da fase, que demora
-        self.assertTrue(gh.posted[1].startswith("**ckbot** · fase `triagem`"))
+        self.assertIn("começando a fase `triagem`", gh.posted[1])  # diz o que vai fazer
+        self.assertTrue(gh.posted[2].startswith("**ckbot** · fase `triagem`"))
         self.assertIn("ckbot:aguardando", gh.added)
         # aguardando e sem comentário de quem tem cargo: não roda de novo
         gh.comments_.append(comment(1, "zeca", "faz em Rust"))
@@ -288,6 +291,41 @@ class BotTest(unittest.TestCase):
         with self.assertLogs("ckbot", "INFO") as logs:
             self.bot(FakeGitHub(), FakeEngine([])).tick()
         self.assertIn("issues com `ckbot`: nenhuma", logs.output[0])
+
+    def test_avisa_enquanto_a_fase_demora(self):
+        class Slow(FakeEngine):
+            def run(self, *a, **k):
+                time.sleep(0.3)
+                return super().run(*a, **k)
+        d = data()
+        d["feedback_minutos"] = 0.001  # 0,06 s
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        self.bot(gh, Slow(["ok" + FOOTER_WAIT]), d).tick()
+        self.assertTrue(any("ainda entendendo a issue" in body for body in gh.posted))
+        self.assertTrue(gh.posted[-1].startswith("**ckbot** · fase `triagem`"))
+
+    def test_issues_rodam_em_paralelo(self):
+        both = threading.Barrier(2, timeout=2)  # só passa se as duas fases rodarem juntas
+        class Together(FakeEngine):
+            def run(self, *a, **k):
+                both.wait()
+                return super().run(*a, **k)
+        other = {**ISSUE, "number": 8}
+        gh = FakeGitHub(issues=[ISSUE, other], events=[labeled("ana")])
+        self.bot(gh, Together(["ok" + FOOTER_WAIT] * 2)).tick()
+        self.assertEqual(sum(b.startswith("**ckbot** · fase `triagem`") for b in gh.posted), 2)
+
+    def test_limite_de_paralelo(self):
+        d = data()
+        d["paralelo"] = 1
+        other = {**ISSUE, "number": 8}
+        engine = FakeEngine(["ok" + FOOTER_WAIT] * 2)
+        bot = self.bot(FakeGitHub(issues=[ISSUE, other], events=[labeled("ana")]), engine, d)
+        with mock.patch.object(threading.Thread, "is_alive", return_value=True):
+            bot.tick(wait=False)  # a primeira "ainda roda": a segunda fica para a próxima volta
+        for t in bot.running.values():
+            t.join()
+        self.assertEqual(len(bot.running), 1)
 
     def test_tirar_a_label_pausa(self):
         gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])

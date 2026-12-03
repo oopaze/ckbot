@@ -62,7 +62,8 @@ DEFAULT = {
     "intervalo_segundos": 60,
     "auto_update": True,
     "atualizar_a_cada_minutos": 10,
-    "paralelo": 1,
+    "paralelo": 0,  # issues/PRs ao mesmo tempo; 0 = sem limite
+    "feedback_minutos": 5,  # aviso de andamento na issue enquanto um passo roda
     "repos": {},
     "modelos": DEFAULT_MODELS,
     "plugins": {"dev-powers": {"origem": "git", "alvo": "oopaze/dev-powers"}},

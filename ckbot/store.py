@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -42,7 +43,9 @@ class Store:
     def __init__(self, path: Path | str = DB_FILE):
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
+        # várias threads (uma por issue) usam a mesma conexão: liberada e serializada pelo lock
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.lock = threading.RLock()
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         columns = {row["name"] for row in self.db.execute("pragma table_info(issues)")}
@@ -50,50 +53,54 @@ class Store:
             self.db.execute("alter table issues add column esforcos text not null default '{}'")
 
     def issue(self, repo: str, number: int) -> dict:
-        row = self.db.execute(
-            "select * from issues where repo = ? and number = ?", (repo, number)
-        ).fetchone()
-        if row is None:
-            return {
-                "repo": repo, "number": number, "ativa": False, "fase": "triagem",
-                "aguardando": False, "ultimo_comentario": 0, "sessoes": {}, "modelos": {},
-                "esforcos": {}, "pr": None,
-            }
-        data = dict(row)
-        data["ativa"] = bool(data["ativa"])
-        data["aguardando"] = bool(data["aguardando"])
-        data["sessoes"] = json.loads(data["sessoes"])
-        data["modelos"] = json.loads(data["modelos"])
-        data["esforcos"] = json.loads(data["esforcos"])
-        return data
+        with self.lock:
+            row = self.db.execute(
+                "select * from issues where repo = ? and number = ?", (repo, number)
+            ).fetchone()
+            if row is None:
+                return {
+                    "repo": repo, "number": number, "ativa": False, "fase": "triagem",
+                    "aguardando": False, "ultimo_comentario": 0, "sessoes": {}, "modelos": {},
+                    "esforcos": {}, "pr": None,
+                }
+            data = dict(row)
+            data["ativa"] = bool(data["ativa"])
+            data["aguardando"] = bool(data["aguardando"])
+            data["sessoes"] = json.loads(data["sessoes"])
+            data["modelos"] = json.loads(data["modelos"])
+            data["esforcos"] = json.loads(data["esforcos"])
+            return data
 
     def save(self, issue: dict) -> None:
-        self.db.execute(
-            """insert into issues (repo, number, ativa, fase, aguardando, ultimo_comentario,
-                 sessoes, modelos, esforcos, pr, atualizada)
-               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               on conflict (repo, number) do update set
-                 ativa = excluded.ativa, fase = excluded.fase, aguardando = excluded.aguardando,
-                 ultimo_comentario = excluded.ultimo_comentario, sessoes = excluded.sessoes,
-                 modelos = excluded.modelos, esforcos = excluded.esforcos, pr = excluded.pr, atualizada = excluded.atualizada""",
-            (
-                issue["repo"], issue["number"], int(issue["ativa"]), issue["fase"],
-                int(issue["aguardando"]), issue["ultimo_comentario"],
-                json.dumps(issue["sessoes"]), json.dumps(issue["modelos"]),
-                json.dumps(issue.get("esforcos") or {}), issue.get("pr"),
-                time.time(),
-            ),
-        )
-        self.db.commit()
+        with self.lock:
+            self.db.execute(
+                """insert into issues (repo, number, ativa, fase, aguardando, ultimo_comentario,
+                     sessoes, modelos, esforcos, pr, atualizada)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   on conflict (repo, number) do update set
+                     ativa = excluded.ativa, fase = excluded.fase, aguardando = excluded.aguardando,
+                     ultimo_comentario = excluded.ultimo_comentario, sessoes = excluded.sessoes,
+                     modelos = excluded.modelos, esforcos = excluded.esforcos, pr = excluded.pr, atualizada = excluded.atualizada""",
+                (
+                    issue["repo"], issue["number"], int(issue["ativa"]), issue["fase"],
+                    int(issue["aguardando"]), issue["ultimo_comentario"],
+                    json.dumps(issue["sessoes"]), json.dumps(issue["modelos"]),
+                    json.dumps(issue.get("esforcos") or {}), issue.get("pr"),
+                    time.time(),
+                ),
+            )
+            self.db.commit()
 
     def active(self) -> list[dict]:
-        rows = self.db.execute("select repo, number from issues where ativa = 1").fetchall()
-        return [self.issue(row["repo"], row["number"]) for row in rows]
+        with self.lock:
+            rows = self.db.execute("select repo, number from issues where ativa = 1").fetchall()
+            return [self.issue(row["repo"], row["number"]) for row in rows]
 
     def log(self, repo: str, number: int, evento: str, quem: str | None = None, detalhe=None):
-        self.db.execute(
-            "insert into log values (?, ?, ?, ?, ?, ?)",
-            (time.time(), repo, number, evento, quem,
-             None if detalhe is None else json.dumps(detalhe, ensure_ascii=False)),
-        )
-        self.db.commit()
+        with self.lock:
+            self.db.execute(
+                "insert into log values (?, ?, ?, ?, ?, ?)",
+                (time.time(), repo, number, evento, quem,
+                 None if detalhe is None else json.dumps(detalhe, ensure_ascii=False)),
+            )
+            self.db.commit()

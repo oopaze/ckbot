@@ -336,6 +336,16 @@ def cmd_orquestrador(args) -> None:
     print(f"orquestrador: {args.nome}")
 
 
+def cmd_paralelo(args) -> None:
+    data = config.load()
+    if args.limite is not None:
+        if args.limite < 0:
+            sys.exit("o limite é 0 (sem limite) ou mais")
+        data["paralelo"] = args.limite
+        config.save(data)
+    print(f"paralelo: {data['paralelo'] or 'sem limite'}")
+
+
 def cmd_harness(args) -> None:
     data = config.load()
     target = data["repos"][args.repo].setdefault("harness", {}) if args.repo else data["harness"]
@@ -533,6 +543,10 @@ def main(argv=None) -> int:
                    help="effort padrão (Claude: --effort; OpenCode: variant)")
     p.add_argument("--fases")
     p.set_defaults(func=cmd_modelo)
+
+    p = sub.add_parser("paralelo", help="quantas issues/PRs ao mesmo tempo (0 = sem limite)")
+    p.add_argument("limite", nargs="?", type=int)
+    p.set_defaults(func=cmd_paralelo)
 
     p = sub.add_parser("orquestrador", help="modelo que entende os comentários")
     p.add_argument("nome")

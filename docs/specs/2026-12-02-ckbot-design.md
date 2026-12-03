@@ -71,7 +71,9 @@ GitHub (issues, comentários, labels, PRs)
 - **Uma sessão de motor por issue e por fase**, com o id guardado no SQLite. Trocar de modelo no
   meio de uma fase abre sessão nova com o resumo da anterior.
 - **Workspace:** uma worktree por issue (`<repo>/.ckbot/worktrees/<n>-<slug>`), branch
-  `{n}-{slug}`. Issues correm em paralelo até o limite configurado (padrão 1).
+  `{n}-{slug}`. Issues correm em paralelo até o limite configurado (`ckbot paralelo N`; padrão 0 = sem limite).
+  Cada passo avisa na issue ao começar (fase, modelo, skill, branch), a cada `feedback_minutos`
+  (padrão 5) enquanto roda e com o resultado ao terminar.
 
 ## Fases (label de estado na issue)
 

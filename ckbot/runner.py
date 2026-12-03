@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 from . import access, config, orchestrator, step, update
@@ -13,6 +14,15 @@ log = logging.getLogger("ckbot")
 ONLY_OWNER = "Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
 LOOKING = "**ckbot** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
 PHASE_ORDER = list(config.PHASES)
+DOING = {
+    "triagem": "entendendo a issue e decidindo o caminho",
+    "brainstorm": "levantando perguntas e opções",
+    "mock": "fazendo os mocks e prints",
+    "spec": "escrevendo a spec",
+    "plano": "escrevendo o plano",
+    "execucao": "implementando o plano",
+    "validacao": "validando com prints",
+}
 
 
 def numbers(items) -> str:
@@ -27,24 +37,76 @@ class Bot:
     def __init__(self, data: dict, store, gh, engines: dict, me: str):
         self.data, self.store, self.gh, self.engines = data, store, gh, engines
         self.me = me.lower()
+        self.running: dict[tuple, threading.Thread] = {}  # um passo por issue/PR de cada vez
+        self.git_lock = threading.Lock()  # `git worktree add` no mesmo clone não pode ser simultâneo
 
     # Volta completa
-    def tick(self) -> None:
+    def tick(self, wait: bool = True) -> None:
         for repo in self.data["repos"]:
             try:
                 self.repo_tick(repo)
             except Exception:  # noqa: BLE001 - um repositório com erro não para os outros
                 log.exception("falha no repositório %s", repo)
+        if wait:  # `run --uma-vez` e testes: a volta só acaba quando os passos acabam
+            for thread in list(self.running.values()):
+                thread.join()
+
+    # Paralelo: cada issue/PR roda numa thread; o trabalho pesado já é outro processo
+    # (`claude`) ou outro servidor (OpenCode), aqui só se espera.
+    def busy(self) -> set:
+        self.running = {k: t for k, t in self.running.items() if t.is_alive()}
+        return set(self.running)
+
+    def dispatch(self, key: tuple, fn, *args) -> None:
+        busy = self.busy()
+        if key in busy:
+            log.info("%s#%s: passo ainda rodando", key[1], key[2])
+            return
+        limit = int(self.data.get("paralelo", 0) or 0)
+        if limit and len(busy) >= limit:
+            log.info("%s#%s: limite de %s em paralelo; fica para a próxima volta", key[1], key[2], limit)
+            return
+
+        def guarded():
+            try:
+                fn(*args)
+            except Exception:  # noqa: BLE001 - erro numa issue não derruba as outras
+                log.exception("falha em %s#%s", key[1], key[2])
+
+        thread = threading.Thread(target=guarded, name=f"{key[1]}#{key[2]}", daemon=True)
+        self.running[key] = thread
+        thread.start()
+
+    def with_feedback(self, repo: str, number: int, what: str, fn):
+        """Roda `fn` avisando na issue a cada `feedback_minutos` (padrão 5) enquanto não termina."""
+        every = float(self.data.get("feedback_minutos", 5)) * 60
+        started = time.monotonic()
+        done = threading.Event()
+
+        def beat():
+            while not done.wait(every):
+                minutes = int((time.monotonic() - started) // 60)
+                try:
+                    self.gh.comment(repo, number, f"**ckbot** · ainda {what} ({minutes} min). Sigo avisando.")
+                except Exception:  # noqa: BLE001 - aviso perdido não para o passo
+                    log.exception("%s#%s: aviso de andamento falhou", repo, number)
+
+        threading.Thread(target=beat, daemon=True).start()
+        try:
+            return fn()
+        finally:
+            done.set()
 
     def run_forever(self, plugin_paths=()) -> None:
         every = self.data.get("atualizar_a_cada_minutos", 10) * 60
         started_at = update.head(update.ROOT)
         last_update = time.monotonic()
         while True:
-            self.tick()
-            # entre uma volta e outra (nunca no meio de um passo): versão nova de plugin ou do
+            self.tick(wait=False)
+            # entre uma volta e outra e só sem passo rodando: versão nova de plugin ou do
             # ckbot; outro comando (ex.: `ckbot comentarios`) também pode ter atualizado o clone
-            if update.enabled(self.data) and time.monotonic() - last_update >= every:
+            if (update.enabled(self.data) and time.monotonic() - last_update >= every
+                    and not self.busy()):
                 last_update = time.monotonic()
                 update.ensure_latest(self.data, list(plugin_paths))
                 if update.head(update.ROOT) != started_at:
@@ -55,8 +117,10 @@ class Bot:
         cfg = config.repo(self.data, repo)
         label = cfg.get("label", "ckbot")
         labeled = {i["number"]: i for i in self.gh.labeled(repo, label) if "pull_request" not in i}
+        busy = self.busy()
         for issue in self.store.active():
-            if issue["repo"] == repo and issue["number"] not in labeled:
+            if (issue["repo"] == repo and issue["number"] not in labeled
+                    and ("issue", repo, issue["number"]) not in busy):  # pausa quando o passo acabar
                 issue["ativa"] = False  # tirar a label pausa; recolocar retoma
                 self.store.save(issue)
                 self.store.log(repo, issue["number"], "pausada")
@@ -65,9 +129,9 @@ class Bot:
         log.info("%s: issues com `%s`: %s · PRs com `%s`: %s", repo, label, numbers(labeled),
                  review_label, numbers(i["number"] for i in reviews))
         for item in labeled.values():
-            self.handle_issue(repo, item, label)
+            self.dispatch(("issue", repo, item["number"]), self.handle_issue, repo, item, label)
         for item in reviews:
-            self.handle_review(repo, item, review_label)
+            self.dispatch(("review", repo, item["number"]), self.handle_review, repo, item, review_label)
 
     # Trava das labels
     def owner_labeled(self, repo: str, number: int, label: str) -> bool:
@@ -160,18 +224,26 @@ class Bot:
     def run_phase(self, repo, item, issue, talk, notes, first) -> None:
         number, phase = item["number"], issue["fase"]
         cfg = config.repo(self.data, repo)
-        cwd, branch = step.ensure_worktree(cfg, number, item["title"])
+        with self.git_lock:
+            cwd, branch = step.ensure_worktree(cfg, number, item["title"])
         name, model = step.pick_model(self.data, issue, phase, self.engines)
+        skill = config.harness(self.data, repo, phase)
         prompt = step.build_prompt(
-            repo=repo, issue_data=item, phase=phase, skill=config.harness(self.data, repo, phase),
+            repo=repo, issue_data=item, phase=phase, skill=skill,
             cwd=cwd, branch=branch, conversation=talk, notes=notes,
             prints=self.data["prints"]["modo"], first=first,
         )
         key = f"{phase}:{name}"
         log.info("%s#%s: rodando fase %s com %s", repo, number, phase, name)
+        effort = f" · effort `{model['esforco']}`" if model.get("esforco") else ""
+        doing = DOING.get(phase, f"na fase {phase}")
+        self.gh.comment(repo, number, f"**ckbot** · começando a fase `{phase}`: {doing}. Modelo `{name}`"
+                        f"{effort}, skill `{skill}`, branch `{branch}`. Aviso aqui a cada "
+                        f"{self.data.get('feedback_minutos', 5)} min até terminar.")
+        started = time.monotonic()
         try:
-            session, reply = self.engines[model["motor"]].run(
-                prompt, model_spec(name, model), cwd, issue["sessoes"].get(key), f"{repo}#{number} {phase}")
+            session, reply = self.with_feedback(repo, number, f"{doing} (fase `{phase}`)", lambda: self.engines[model["motor"]].run(
+                prompt, model_spec(name, model), cwd, issue["sessoes"].get(key), f"{repo}#{number} {phase}"))
         except LimitReached:
             if self.data["claude"].get("ao_bater_limite") == "opencode" and "opencode" in self.engines:
                 issue["modelos"][phase] = next(n for n, m in self.data["modelos"].items() if m["motor"] == "opencode")
@@ -190,8 +262,8 @@ class Bot:
             issue["aguardando"] = True
             self.store.save(issue)
             return None
-        effort = f" · effort `{model['esforco']}`" if model.get("esforco") else ""
-        header = f"**ckbot** · fase `{phase}` · `{name}`{effort}\n\n" + "".join(f"> {n}\n" for n in notes)
+        minutes = int((time.monotonic() - started) // 60)
+        header = f"**ckbot** · fase `{phase}` · `{name}`{effort} · {minutes} min\n\n" + "".join(f"> {n}\n" for n in notes)
         self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
         issue["sessoes"][key] = session
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
@@ -208,6 +280,8 @@ class Bot:
         cfg = config.repo(self.data, repo)
         name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
         log.info("%s#%s: review com %s", repo, number, name)
+        self.gh.comment(repo, number, f"**ckbot** · começando o review com `{name}`: reviso a PR e passo "
+                        f"cada achado pelo refutar. Aviso aqui a cada {self.data.get('feedback_minutos', 5)} min.")
         prompt = (
             f"Você é o ckbot. Revise a PR {repo}#{number} com a skill "
             f"`{config.harness(self.data, repo, 'review')}`. Depois passe CADA achado (os seus e os "
@@ -217,8 +291,8 @@ class Bot:
             "Termine com o relatório de corrigidos e refutados."
         )
         try:
-            _, reply = self.engines[model["motor"]].run(prompt, model_spec(name, model), cfg["caminho"],
-                                                       title=f"{repo}#{number} review")
+            _, reply = self.with_feedback(repo, number, "revisando a PR", lambda: self.engines[model["motor"]].run(
+                prompt, model_spec(name, model), cfg["caminho"], title=f"{repo}#{number} review"))
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
         self.gh.comment(repo, number, f"**ckbot** · review · `{name}`\n\n{reply}")
