@@ -19,8 +19,10 @@ ROLE = {"triagem": "ck-triador", "brainstorm": "ck-planner", "mock": "ck-designe
         "plano": "ck-planner", "execucao": "ck-executor", "validacao": "ck-validador"}
 
 
-def tag(who: str) -> str:
-    return f"🤖 **{who}**"
+def tag(who: str, session: str | None = None, model: str | None = None) -> str:
+    """Cabeçalho de quem fala: etiqueta · sessão · modelo."""
+    parts = [f"🤖 **{who}**"] + ([f"sessão `{session}`"] if session else []) + ([f"`{model}`"] if model else [])
+    return " · ".join(parts)
 
 
 ONLY_OWNER = "🤖 **ck-vigia** · Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
@@ -94,7 +96,8 @@ class Bot:
         self.data, self.store, self.gh, self.engines = data, store, gh, engines
         self.me = me.lower()
         self.running: dict[tuple, threading.Thread] = {}  # um passo por issue/PR de cada vez
-        self.git_lock = threading.Lock()  # `git worktree add` no mesmo clone não pode ser simultâneo
+        self.git_lock = threading.Lock()
+        self.authors: dict[str, tuple[str, str]] = {}  # `git worktree add` no mesmo clone não pode ser simultâneo
 
     # Volta completa
     def tick(self, wait: bool = True) -> None:
@@ -185,7 +188,7 @@ class Bot:
             text = ONLY_REVIEWERS if action == "review" else ONLY_OWNER
             self.gh.comment(repo, number, text.format(label=label))
             self.store.log(repo, number, "label_recusada", who, {"label": label})
-        return allowed
+        return who if allowed else None  # quem colocou (verdadeiro) ou None
 
     # Issues
     def conversation(self, repo: str, comments: list[dict]) -> list[dict]:
@@ -203,9 +206,11 @@ class Bot:
         issue = self.store.issue(repo, number)
         first = False
         if not issue["ativa"]:
-            if not self.owner_labeled(repo, number, label):
+            who = self.owner_labeled(repo, number, label)
+            if not who:
                 log.info("%s#%s: label não foi posta por um dono; removida", repo, number)
                 return
+            issue["pedido_por"] = who
             log.info("%s#%s: ativada", repo, number)
             self.gh.comment(repo, number, LOOKING.format(fase=issue["fase"]))
             first = issue["ultimo_comentario"] == 0 and issue["fase"] == "triagem"
@@ -222,6 +227,8 @@ class Bot:
             return
         talk = self.conversation(repo, self.gh.comments(repo, number, issue["ultimo_comentario"]))
         with_role = [c for c in talk if c["cargo"]]
+        if with_role:
+            issue["pedido_por"] = with_role[-1]["login"]  # os commits do passo saem no nome dele
         if talk:
             issue["ultimo_comentario"] = max(c["id"] for c in talk)
         if not first and issue["aguardando"] and not with_role:
@@ -346,30 +353,61 @@ class Bot:
         return self.engines[model["motor"]].run(prompt, model_spec(name, model), cwd,
                                                 title="ckbot orquestrador")[1]
 
+    def author(self, login: str) -> tuple[str, str]:
+        """(nome, e-mail noreply do GitHub) do login: o commit fica ligado à conta dele."""
+        if login not in self.authors:
+            profile = self.gh.user(login)
+            self.authors[login] = (profile.get("name") or login,
+                                   f"{profile['id']}+{login}@users.noreply.github.com")
+        return self.authors[login]
+
     def run_phase(self, repo, item, issue, talk, notes, first, review=None) -> None:
         number, phase = item["number"], issue["fase"]
         cfg = config.repo(self.data, repo)
+        name, model = step.pick_model(self.data, issue, phase, self.engines)
+        engine, spec = self.engines[model["motor"]], model_spec(name, model)
+        key = f"{phase}:{name}"
+        role = ROLE.get(phase, "ck-vigia")
         with self.git_lock:
             cwd, branch = step.ensure_worktree(cfg, number, item["title"])
-        name, model = step.pick_model(self.data, issue, phase, self.engines)
+            requester = issue.get("pedido_por")
+            if requester:
+                step.set_author(cwd, *self.author(requester))
+        # caiu no meio desta fase? (último registro é um início sem fim)
+        last = self.store.last_event(repo, number, ("passo_inicio", "passo", "erro", "limite"))
+        resuming = bool(last and last[0] == "passo_inicio" and last[2].get("fase") == phase)
+        session = issue["sessoes"].get(key)
+        fresh = session is None
+        if fresh:  # sessão criada antes de rodar: o id sai no aviso e fica salvo se o bot cair
+            session = engine.start(f"{repo}#{number} {phase}", cwd, spec)
+            issue["sessoes"][key] = session
+        issue["aguardando"] = False  # trabalhando: se cair, a próxima volta retoma
+        self.store.save(issue)
+        self.store.log(repo, number, "passo_inicio", None, {"fase": phase, "modelo": name, "sessao": session})
+        effort = f" ({model['esforco']})" if model.get("esforco") else ""
+        who = tag(role, session, f"{name}{effort}")
         skill = config.harness(self.data, repo, phase)
+        trailer = f"Ckbot: {role} · sessão {session} · {name}" + (f"\nPedido-por: @{requester}" if requester else "")
         prompt = step.build_prompt(
             repo=repo, issue_data=item, phase=phase, skill=skill,
             cwd=cwd, branch=branch, conversation=talk, notes=notes,
-            prints=self.data["prints"]["modo"], first=first, review=review,
+            prints=self.data["prints"]["modo"], first=first, review=review, trailer=trailer,
         )
-        key = f"{phase}:{name}"
-        log.info("%s#%s: rodando fase %s com %s", repo, number, phase, name)
-        effort = f" · effort `{model['esforco']}`" if model.get("esforco") else ""
+        log.info("%s#%s: rodando fase %s com %s (sessão %s)", repo, number, phase, name, session)
         doing = DOING.get(phase, f"na fase {phase}")
-        who = tag(ROLE.get(phase, "ck-vigia"))
-        self.gh.comment(repo, number, f"{who} · começando a fase `{phase}`: {doing}. Modelo `{name}`"
-                        f"{effort}, skill `{skill}`, branch `{branch}`. Respondo aqui quando terminar.")
+        if resuming:
+            since = time.strftime("%H:%M", time.localtime(last[1]))
+            self.gh.comment(repo, number, f"{who} · caí no meio da fase `{phase}` (começada às {since}) e "
+                            "estou retomando agora, na mesma sessão.")
+        else:
+            self.gh.comment(repo, number, f"{who} · começando a fase `{phase}`: {doing}. Skill `{skill}`, "
+                            f"branch `{branch}`" + (f", commits no nome de @{requester}" if requester else "")
+                            + ". Respondo aqui quando terminar.")
         started = time.monotonic()
         try:
-            session, reply = self.engines[model["motor"]].run(
-                prompt, model_spec(name, model), cwd, issue["sessoes"].get(key), f"{repo}#{number} {phase}")
+            session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} {phase}", fresh=fresh)
         except LimitReached:
+            self.store.log(repo, number, "limite", None, {"fase": phase})
             if self.data["claude"].get("ao_bater_limite") == "opencode" and "opencode" in self.engines:
                 issue["modelos"][phase] = next(n for n, m in self.data["modelos"].items() if m["motor"] == "opencode")
                 notes.append("A assinatura do Claude bateu o limite; esta fase passou para o OpenCode.")
@@ -383,12 +421,13 @@ class Bot:
         except EngineError as error:
             log.error("%s#%s: motor falhou na fase %s: %s", repo, number, phase, error)
             self.gh.comment(repo, number, f"{who} · O motor falhou nesta fase e parei aqui:\n\n```\n{error}\n```")
-            self.store.log(repo, number, "erro", None, {"erro": str(error)})
+            self.store.log(repo, number, "erro", None, {"erro": str(error), "fase": phase})
             issue["aguardando"] = True
             self.store.save(issue)
             return None
         minutes = int((time.monotonic() - started) // 60)
-        header = f"{who} · fase `{phase}` · `{name}`{effort} · {minutes} min · sessão `{session}`\n\n" + "".join(f"> {n}\n" for n in notes)
+        who = tag(role, session, f"{name}{effort}")
+        header = f"{who} · fase `{phase}` · {minutes} min\n\n" + "".join(f"> {n}\n" for n in notes)
         self.gh.comment(repo, number, header + ("\n" if notes else "") + reply)
         issue["sessoes"][key] = session
         step.apply_footer(self.gh, repo, number, issue, step.parse_footer(reply))
@@ -400,12 +439,12 @@ class Bot:
         return None
 
     # Review por label
-    def post_findings(self, repo: str, number: int, findings: list[dict]) -> None:
+    def post_findings(self, repo: str, number: int, findings: list[dict], who: str) -> None:
         """Um comentário por achado, preso ao arquivo e à linha; fora do diff, comentário solto com o caminho."""
         sha = self.gh.pr(repo, number)["head"]["sha"]
         for f in findings:
             where = f"`{f.get('arquivo', '?')}:{f.get('linha', '?')}`"
-            body = f"{tag('ck-revisor')} · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
+            body = f"{who} · achado `{f.get('severidade', '?')}` · {f.get('titulo', '')}\n\n{f.get('detalhe', '')}"
             try:
                 f["url"] = self.gh.review_comment(repo, number, sha, f["arquivo"], int(f["linha"]), body)
             except Exception:  # noqa: BLE001 - linha fora do diff, arquivo que não existe
@@ -417,14 +456,21 @@ class Bot:
             return
         cfg = config.repo(self.data, repo)
         name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
-        log.info("%s#%s: review com %s", repo, number, name)
-        self.store.log(repo, number, "review_inicio", None, {"modelo": name})  # o `ckbot status` vê rodando
+        engine, spec = self.engines[model["motor"]], model_spec(name, model)
+        last = self.store.last_event(repo, number, ("review_inicio", "review"))
+        fell = bool(last and last[0] == "review_inicio")
+        # sessão sempre nova, criada antes de rodar: review cru, sem herdar nada de quem escreveu a PR
+        session = engine.start(f"{repo}#{number} review", cfg["caminho"], spec)
+        log.info("%s#%s: review com %s (sessão %s)", repo, number, name, session)
+        self.store.log(repo, number, "review_inicio", None, {"modelo": name, "sessao": session})  # o `status` vê
         issue_number = self.store.issue_for_pr(repo, number)  # a issue de onde a PR saiu, se foi o ckbot
-        self.gh.comment(repo, number, f"{tag('ck-revisor')} · revisando a PR com `{name}` numa sessão nova: comento aqui "
-                        "todos os achados; quem refuta e corrige é o ckbot da issue.")
+        effort = f" ({model['esforco']})" if model.get("esforco") else ""
+        who = tag("ck-revisor", session, f"{name}{effort}")
+        again = "caí no meio do review anterior e estou recomeçando numa sessão nova. " if fell else ""
+        self.gh.comment(repo, number, f"{who} · {again}revisando a PR: comento aqui cada achado no arquivo; "
+                        "quem refuta e corrige é o ckbot da issue.")
         if issue_number:
-            self.gh.comment(repo, issue_number, f"{tag('ck-revisor')} · revisando a PR #{number} com `{name}` numa sessão "
-                            "nova. O relatório sai na PR.")
+            self.gh.comment(repo, issue_number, f"{who} · {again}revisando a PR #{number}. Os achados saem na PR.")
         prompt = (
             f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
             f"`{config.harness(self.data, repo, 'review')}`. Só revise: não corrija nada, não refute, "
@@ -436,19 +482,16 @@ class Bot:
             'o cenário que quebra e a sugestão>"}]}\n'
             'Sem achados: {"achados": []}.'
         )
-        session = None
         try:
-            # sessão sempre nova (session=None): review cru, sem herdar nada de quem escreveu a PR
-            session, reply = self.engines[model["motor"]].run(
-                prompt, model_spec(name, model), cfg["caminho"], None, f"{repo}#{number} review")
+            session, reply = engine.run(prompt, spec, cfg["caminho"], session, f"{repo}#{number} review", fresh=True)
         except EngineError as error:
             reply = f"O review falhou:\n\n```\n{error}\n```"
-        header = f"{tag('ck-revisor')} · review · `{name}` · sessão `{session}`"
+        header = f"{who} · review"
         findings = parse_findings(reply)
         if findings is None:  # o modelo não devolveu o JSON: posta a resposta inteira
             self.gh.comment(repo, number, f"{header}\n\n{reply}")
         else:
-            self.post_findings(repo, number, findings)
+            self.post_findings(repo, number, findings, who)
             counts = {}
             for f in findings:
                 counts[f.get("severidade", "?")] = counts.get(f.get("severidade", "?"), 0) + 1
@@ -460,5 +503,5 @@ class Bot:
                                                        "sessao": session, "cwd": cfg["caminho"],
                                                        "achados": findings})
         if issue_number:
-            self.gh.comment(repo, issue_number, f"{tag('ck-revisor')} · review da PR #{number} terminou; o relatório está na PR.")
+            self.gh.comment(repo, issue_number, f"{who} · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])

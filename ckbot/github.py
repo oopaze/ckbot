@@ -56,6 +56,9 @@ class GitHub:
     def whoami(self) -> str:
         return self._call("GET", "/user")["login"]
 
+    def user(self, login: str) -> dict:
+        return self._call("GET", f"/users/{login}")
+
     def repo(self, repo: str) -> dict:
         return self._call("GET", f"/repos/{repo}")
 

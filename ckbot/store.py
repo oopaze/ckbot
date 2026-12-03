@@ -25,6 +25,7 @@ create table if not exists issues (
   modelos text not null default '{}',
   esforcos text not null default '{}',
   pr integer,
+  pedido_por text,
   atualizada real not null,
   primary key (repo, number)
 );
@@ -51,6 +52,8 @@ class Store:
         columns = {row["name"] for row in self.db.execute("pragma table_info(issues)")}
         if "esforcos" not in columns:  # banco criado antes do effort
             self.db.execute("alter table issues add column esforcos text not null default '{}'")
+        if "pedido_por" not in columns:  # banco criado antes do autor dos commits
+            self.db.execute("alter table issues add column pedido_por text")
 
     def issue(self, repo: str, number: int) -> dict:
         with self.lock:
@@ -61,7 +64,7 @@ class Store:
                 return {
                     "repo": repo, "number": number, "ativa": False, "fase": "triagem",
                     "aguardando": False, "ultimo_comentario": 0, "sessoes": {}, "modelos": {},
-                    "esforcos": {}, "pr": None,
+                    "esforcos": {}, "pr": None, "pedido_por": None,
                 }
             data = dict(row)
             data["ativa"] = bool(data["ativa"])
@@ -75,17 +78,18 @@ class Store:
         with self.lock:
             self.db.execute(
                 """insert into issues (repo, number, ativa, fase, aguardando, ultimo_comentario,
-                     sessoes, modelos, esforcos, pr, atualizada)
-                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     sessoes, modelos, esforcos, pr, pedido_por, atualizada)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    on conflict (repo, number) do update set
                      ativa = excluded.ativa, fase = excluded.fase, aguardando = excluded.aguardando,
                      ultimo_comentario = excluded.ultimo_comentario, sessoes = excluded.sessoes,
-                     modelos = excluded.modelos, esforcos = excluded.esforcos, pr = excluded.pr, atualizada = excluded.atualizada""",
+                     modelos = excluded.modelos, esforcos = excluded.esforcos, pr = excluded.pr,
+                     pedido_por = excluded.pedido_por, atualizada = excluded.atualizada""",
                 (
                     issue["repo"], issue["number"], int(issue["ativa"]), issue["fase"],
                     int(issue["aguardando"]), issue["ultimo_comentario"],
                     json.dumps(issue["sessoes"]), json.dumps(issue["modelos"]),
-                    json.dumps(issue.get("esforcos") or {}), issue.get("pr"),
+                    json.dumps(issue.get("esforcos") or {}), issue.get("pr"), issue.get("pedido_por"),
                     time.time(),
                 ),
             )
@@ -100,6 +104,15 @@ class Store:
         with self.lock:
             row = self.db.execute("select number from issues where repo = ? and pr = ?", (repo, pr)).fetchone()
             return row["number"] if row else None
+
+    def last_event(self, repo: str, number: int, eventos: tuple) -> tuple[str, float, dict] | None:
+        """(evento, quando, detalhe) do mais recente entre `eventos`."""
+        with self.lock:
+            marks = ", ".join("?" * len(eventos))
+            row = self.db.execute(
+                f"select evento, quando, detalhe from log where repo = ? and number = ? and evento in ({marks}) "
+                "order by quando desc limit 1", (repo, number, *eventos)).fetchone()
+            return (row["evento"], row["quando"], json.loads(row["detalhe"] or "{}")) if row else None
 
     def last_log(self, repo: str, number: int, evento: str) -> dict | None:
         with self.lock:

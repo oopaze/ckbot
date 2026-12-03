@@ -93,6 +93,10 @@ ckbot comentarios dono/repo 42                        # para o motor: comentári
 Todo comentário do bot começa com quem fala: `🤖 ck-vigia` (labels, espera, pausa), `ck-triador`,
 `ck-planner` (brainstorm, spec, plano), `ck-designer` (mock), `ck-executor`, `ck-validador`,
 `ck-revisor` e `ck-release` (merge e tag). Com token pessoal, é assim que se separa do dono.
+O cabeçalho é `etiqueta · sessão · modelo`, já no aviso de início. Se o bot cair no meio de um passo,
+na volta ele avisa ("caí no meio da fase X") e retoma na mesma sessão. Os commits de cada passo saem
+no nome de quem pediu (quem ativou a issue ou o último dono/dev que comentou), com as linhas
+`Ckbot: <etiqueta> · sessão <id> · <modelo>` e `Pedido-por: @login` no fim da mensagem.
 
 5. Em PR, a label `ckbot:review` roda o review numa sessão nova, que só comenta os achados na PR.
    Na validação, o ckbot da issue passa cada achado pelo `refutar-achados` e corrige o que não for refutável.

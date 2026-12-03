@@ -1,7 +1,8 @@
 """Motores que rodam as skills: OpenCode (API HTTP) e Claude Code (CLI sem tela).
 
 Os dois têm a mesma interface:
-    run(prompt, model, cwd, session=None, title="") -> (sessão, resposta)
+    start(title, cwd, model) -> sessão (id existe antes de rodar: aparece no aviso e sobrevive a uma queda)
+    run(prompt, model, cwd, session=None, title="", fresh=False) -> (sessão, resposta)
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import base64
 import json
 import os
 import subprocess
+import uuid
 import time
 import urllib.error
 import urllib.parse
@@ -82,7 +84,10 @@ class OpenCode:
             replies.insert(0, "\n".join(t for t in texts if t.strip()))
         return "\n\n".join(r for r in replies if r)
 
-    def run(self, prompt, model, cwd, session=None, title=""):
+    def start(self, title: str, cwd: str, model: dict) -> str:
+        return self.new_session(title or "ckbot", cwd, model)
+
+    def run(self, prompt, model, cwd, session=None, title="", fresh=False):
         if session is None:
             session = self.new_session(title or "ckbot", cwd, model)
         self._call("POST", f"/session/{session}/prompt", {"text": prompt}, timeout=120)
@@ -121,12 +126,15 @@ class Claude:
             env["ANTHROPIC_API_KEY"] = self.token or ""
         return env
 
-    def run(self, prompt, model, cwd, session=None, title=""):
+    def start(self, title: str, cwd: str, model: dict) -> str:
+        return str(uuid.uuid4())  # o `claude -p --session-id` aceita o id escolhido aqui
+
+    def run(self, prompt, model, cwd, session=None, title="", fresh=False):
         command = [self.binary, "-p", prompt, "--output-format", "json", "--model", model["id"]]
         if model.get("esforco"):
             command += ["--effort", model["esforco"]]
         if session:
-            command += ["--resume", session]
+            command += ["--session-id" if fresh else "--resume", session]
         command += self.extra_args
         try:
             done = subprocess.run(command, cwd=cwd, env=self.env(), capture_output=True,

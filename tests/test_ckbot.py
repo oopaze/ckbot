@@ -71,6 +71,9 @@ class FakeGitHub:
     def create_release(self, repo, tag):
         return f"https://github.com/{repo}/releases/tag/{tag}"
 
+    def user(self, login):
+        return {"id": 42, "login": login, "name": login.title()}
+
     def pr(self, repo, number):
         return {"head": {"sha": "headsha"}}
 
@@ -86,13 +89,17 @@ class FakeEngine:
         self.replies = list(replies)
         self.prompts = []
 
-    def run(self, prompt, model, cwd, session=None, title=""):
+    def start(self, title, cwd, model):
+        self.started = getattr(self, "started", 0) + 1
+        return "sessao-1" if self.started == 1 else f"sessao-{self.started}"
+
+    def run(self, prompt, model, cwd, session=None, title="", fresh=False):
         self.prompts.append((prompt, model["id"]))
-        self.sessions = getattr(self, "sessions", []) + [session]
+        self.sessions = getattr(self, "sessions", []) + [(session, fresh)]
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return "sessao-1", reply
+        return session or "sessao-1", reply
 
 
 FOOTER_WAIT = '\n<!-- ckbot: {"fase": "triagem", "proxima": "brainstorm", "aguardando": true} -->'
@@ -272,6 +279,7 @@ class FooterTest(unittest.TestCase):
         self.assertIsNone(step.parse_footer('<!-- ckbot: {"fase": "xpto"} -->'))
 
 
+@mock.patch("ckbot.step.set_author", lambda cwd, name, email: None)
 @mock.patch("ckbot.step.ensure_worktree", lambda cfg, n, t: ("/tmp/wt", "7-painel-de-clima"))
 class BotTest(unittest.TestCase):
     def bot(self, gh, engine, d=None):
@@ -301,8 +309,10 @@ class BotTest(unittest.TestCase):
         row = bot.store.db.execute("select detalhe from log where evento = 'passo'").fetchone()
         self.assertEqual(json.loads(row["detalhe"])["sessao"], "sessao-1")
         self.assertTrue(gh.posted[0].startswith("🤖 **ck-vigia** · vi a label"))  # quem fala, sempre
-        self.assertTrue(gh.posted[1].startswith("🤖 **ck-triador** · começando"))
-        self.assertTrue(gh.posted[2].startswith("🤖 **ck-triador** · fase `triagem`"))
+        # etiqueta · sessão · modelo, já no aviso de início
+        self.assertTrue(gh.posted[1].startswith("🤖 **ck-triador** · sessão `sessao-1` · `deepseek-v4.1-flash (max)` · começando"))
+        self.assertTrue(gh.posted[2].startswith("🤖 **ck-triador** · sessão `sessao-1`"))
+        self.assertIn("· fase `triagem`", gh.posted[2])
         self.assertIn("ckbot:aguardando", gh.added)
         # aguardando e sem comentário de quem tem cargo: não roda de novo
         gh.comments_.append(comment(1, "zeca", "faz em Rust"))
@@ -352,7 +362,7 @@ class BotTest(unittest.TestCase):
         other = {**ISSUE, "number": 8}
         gh = FakeGitHub(issues=[ISSUE, other], events=[labeled("ana")])
         self.bot(gh, Together(["ok" + FOOTER_WAIT] * 2)).tick()
-        self.assertEqual(sum(b.startswith("🤖 **ck-triador** · fase `triagem`") for b in gh.posted), 2)
+        self.assertEqual(sum(b.startswith("🤖 **ck-triador**") and "· fase `triagem`" in b for b in gh.posted), 2)
 
     def test_limite_de_paralelo(self):
         d = data()
@@ -464,7 +474,7 @@ class BotTest(unittest.TestCase):
         pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         review = FakeEngine(["ok"])
         self.bot(FakeGitHub(issues=[pr], events=[labeled("ckbot-app", "ckbot:review")]), review).tick()
-        self.assertEqual(review.sessions, [None])  # e a label do próprio bot vale
+        self.assertEqual(review.sessions, [("sessao-1", True)])  # sessão criada agora, nunca retomada
 
     def test_validacao_espera_o_review_e_abre_por_ele(self):
         gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
@@ -500,7 +510,8 @@ class BotTest(unittest.TestCase):
         self.assertEqual([(p, l) for p, l, _ in gh.inline], [("a.py", 3), ("b.py", 9)])  # um por achado
         self.assertTrue(any(b.startswith("`fora/do/diff.py:1`") for b in gh.posted))  # fora do diff: solto, com o caminho
         self.assertIn("3 achado(s)", gh.posted[-1])
-        self.assertTrue(gh.inline[0][2].startswith("🤖 **ck-revisor** · achado `alta`"))
+        self.assertTrue(gh.inline[0][2].startswith("🤖 **ck-revisor** · sessão `sessao-1` · `deepseek"))
+        self.assertIn("achado `alta`", gh.inline[0][2])
         self.assertNotIn("None quebra", gh.posted[-1])  # o resumo não junta os achados
         stored = bot.store.last_log(REPO, 12, "review")["achados"]
         self.assertEqual(stored[0]["url"], "https://x/a.py#3")
@@ -529,6 +540,33 @@ class BotTest(unittest.TestCase):
             {"severidade": "alta", "arquivo": "a.py", "linha": 3, "titulo": "None quebra", "detalhe": "x", "url": "u"}]})
         bot.tick()
         self.assertIn("[alta] a.py:3 — None quebra: x (u)", engine.prompts[0][0])
+
+    def test_caiu_no_meio_e_retoma_na_mesma_sessao(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine(["Voltei." + FOOTER_WAIT])
+        bot = self.bot(gh, engine)
+        issue = bot.store.issue(REPO, 7)
+        issue.update(ativa=True, fase="execucao", aguardando=False, sessoes={"execucao:deepseek-v4.1-flash": "ses_velha"})
+        bot.store.save(issue)
+        bot.store.log(REPO, 7, "passo_inicio", None, {"fase": "execucao", "sessao": "ses_velha"})  # e o bot caiu
+        bot.tick()
+        self.assertIn("caí no meio da fase `execucao`", gh.posted[0])
+        self.assertIn("sessão `ses_velha`", gh.posted[0])
+        self.assertEqual(engine.sessions, [("ses_velha", False)])  # retoma, não cria outra
+
+    def test_commit_sai_no_nome_de_quem_pediu(self):
+        gh = FakeGitHub(issues=[ISSUE], events=[labeled("ana")])
+        engine = FakeEngine(["Posso seguir?" + FOOTER_WAIT, '{"instrucoes": []}', "Feito." + FOOTER_WAIT])
+        bot = self.bot(gh, engine)
+        with mock.patch("ckbot.step.set_author") as author:
+            bot.tick()
+            author.assert_called_with("/tmp/wt", "Ana", "42+ana@users.noreply.github.com")  # quem ativou
+            gh.comments_.append(comment(3, "bia", "pode seguir"))
+            bot.tick()
+            author.assert_called_with("/tmp/wt", "Bia", "42+bia@users.noreply.github.com")  # a dev que pediu
+        self.assertIn("Pedido-por: @bia", engine.prompts[-1][0])
+        self.assertIn("Ckbot: ck-triador · sessão sessao-1", engine.prompts[-1][0])
+        self.assertIn("commits no nome de @bia", gh.posted[-2])
 
     def test_proxima_tag(self):
         from ckbot.runner import next_tag
