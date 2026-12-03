@@ -550,6 +550,45 @@ class BotTest(unittest.TestCase):
             bot.tick()
         self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "limpo")
 
+    def test_fixer_reusa_a_sessao_na_segunda_rodada(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
+            {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+             "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
+        engine = FakeEngine(["corrigi", "corrigi 2"])
+        bot = self.bot(gh, engine)
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=True, head_sha="headsha", reviewed_sha="headsha", fase="corrigindo",
+                     achados=[{"id": "thread:PRRT_1", "origem": "ckbot", "thread_id": "PRRT_1",
+                               "comment_id": 900, "arquivo": "a.py", "linha": 3, "status": "pendente",
+                               "severidade": "alta", "titulo": "x", "detalhe": "y"}])
+        bot.store.save_pull_request(state)
+        bot.tick()
+        bot.tick()
+        fix_sessions = [s for s in engine.sessions if s[1] is False]
+        self.assertGreaterEqual(len(fix_sessions), 1)
+        self.assertEqual(bot.store.pull_request(REPO, 12)["sessao"], "sessao-1")
+
+    def test_max_rodadas_bloqueia(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
+            {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+             "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
+        bot = self.bot(gh, FakeEngine([]))
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=True, head_sha="headsha", reviewed_sha="headsha", fase="corrigindo",
+                     rodadas=3, achados=[{"id": "thread:PRRT_1", "origem": "ckbot",
+                                          "thread_id": "PRRT_1", "comment_id": 900,
+                                          "arquivo": "a.py", "linha": 3, "status": "pendente",
+                                          "severidade": "alta", "titulo": "x", "detalhe": "y"}])
+        bot.store.save_pull_request(state)
+        bot.handle_babysit(REPO, pr, "ckbot:babysit")
+        self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "bloqueado")
+
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         engine = FakeEngine(['{"achados": []}'])
