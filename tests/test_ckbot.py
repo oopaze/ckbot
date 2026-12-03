@@ -607,6 +607,17 @@ class BotTest(unittest.TestCase):
         self.assertEqual(state["achados"][0]["origem"], "humano")
         self.assertEqual(state["achados"][0]["status"], "pendente")
 
+    def test_tirar_label_do_babysit_para(self):
+        gh = FakeGitHub(issues=[], events=[])
+        bot = self.bot(gh, FakeEngine([]))
+        state = bot.store.pull_request(REPO, 12)
+        state.update(ativa=True, fase="limpo")
+        bot.store.save_pull_request(state)
+        bot.tick()
+        state = bot.store.pull_request(REPO, 12)
+        self.assertFalse(state["ativa"])
+        self.assertEqual(state["fase"], "parado")
+
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
         engine = FakeEngine(['{"achados": []}'])
@@ -931,6 +942,41 @@ class PullRequestStoreTest(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 cli.cmd_status(mock.Mock())
         self.assertIn("#12", out.getvalue())
+
+
+@mock.patch("ckbot.step.set_author", lambda cwd, name, email: None)
+class BabysitCycleTest(unittest.TestCase):
+    def test_ciclo_label_review_fix_limpo(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "s1", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
+            {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+             "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
+        engine = FakeEngine([
+            '```json\n{"achados": [{"severidade": "alta", "arquivo": "a.py", "linha": 3, '
+            '"titulo": "x", "detalhe": "y"}]}\n```',
+            "corrigi",
+            '```json\n{"achados": []}\n```',
+        ])
+        bot = Bot(data(), Store(":memory:"), gh, {"opencode": engine}, "ckbot-app")
+        with mock.patch("ckbot.step.ensure_pr_worktree", return_value=("/tmp/pr-wt", "ckbot/pr-12")):
+            bot.tick()      # review + achado
+            self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "corrigindo")
+            bot.tick()      # fixer
+            self.assertTrue(bot.store.pull_request(REPO, 12)["sessao"])
+            gh.threads = [{"id": "PRRT_1", "isResolved": True, "comments": {"nodes": [
+                {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+                 "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"},
+                {"databaseId": 901, "body": "Fixed in abc1234.", "path": "a.py", "line": 3,
+                 "author": {"login": "ana"}, "createdAt": "2026-12-03T12:01:00Z"}]}}]
+            pr["head"]["sha"] = "s2"
+            bot.tick()      # re-review limpo
+        state = bot.store.pull_request(REPO, 12)
+        self.assertEqual(state["fase"], "limpo")
+        self.assertEqual(state["head_sha"], "s2")
+        self.assertEqual(gh.merged, [])
+        self.assertEqual(gh.tagged, [])
 
 
 if __name__ == "__main__":

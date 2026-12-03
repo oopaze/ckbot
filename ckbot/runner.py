@@ -213,6 +213,15 @@ class Bot:
         reviews = self.gh.labeled(repo, review_label)
         babysit_label = cfg.get("babysit_label", "ckbot:babysit")
         babysits = {i["number"]: i for i in self.gh.labeled(repo, babysit_label) if "pull_request" in i}
+        for pr_state in self.store.active_pull_requests():
+            if (pr_state["repo"] == repo and pr_state["number"] not in babysits
+                    and ("babysit", repo, pr_state["number"]) not in busy):
+                live = self.gh.pr(repo, pr_state["number"])
+                pr_state["ativa"] = False
+                pr_state["fase"] = "concluido" if (
+                    live.get("state") == "closed" or live.get("merged_at")) else "parado"
+                self.store.save_pull_request(pr_state)
+                self.store.log(repo, pr_state["number"], "babysit_parado")
         log.info("%s: issues com `%s`: %s · PRs com `%s`: %s · babysit: %s", repo, label, numbers(labeled),
                  review_label, numbers(i["number"] for i in reviews), numbers(babysits))
         for item in labeled.values():
@@ -367,13 +376,19 @@ class Bot:
         state = self.store.pull_request(repo, number)
         if not state["ativa"]:
             state.update(ativa=True, autor=author)
+            if state["fase"] == "bloqueado":
+                state.update(rodadas=0,
+                             fase="corrigindo" if babysit.pending(state["achados"]) else "limpo")
             self.store.log(repo, number, "babysit_ativado", who)
             self.store.save_pull_request(state)
         head_sha = pr["head"]["sha"]
+        if state.get("head_sha") and state["head_sha"] != head_sha:
+            state["rodadas"] = 0  # push humano: zera o limite de loop automático
         if state.get("head_sha") != head_sha or not state.get("reviewed_sha"):
             findings = self.review_pr(repo, number, pr, cfg, state.get("reviewed_sha"))
             if findings is None:
-                state.update(fase="aguardando_humano", head_sha=head_sha)
+                state.update(fase="aguardando_humano", head_sha=head_sha, reviewed_sha=head_sha,
+                             falhas=int(state.get("falhas", 0)) + 1)
                 self.store.save_pull_request(state)
                 return
             threads = self.gh.review_threads(repo, number)
@@ -402,6 +417,7 @@ class Bot:
             state["achados"] = babysit.merge_threads(state["achados"], threads)
             if babysit.pending(state["achados"]):
                 state["fase"] = "corrigindo"
+                state["rodadas"] = 0
             else:
                 state["fase"] = "aguardando_humano" if any(
                     f.get("status") == "nota" for f in state["achados"]) else "limpo"
@@ -657,7 +673,7 @@ class Bot:
         who = tag("ck-revisor", session, f"{name}{effort}")
         again = "caí no meio do review anterior e estou recomeçando numa sessão nova. " if fell else ""
         self.gh.comment(repo, number, f"{who} · {again}revisando a PR: comento aqui cada achado no arquivo; "
-                        "quem refuta e corrige é o ckbot da issue.")
+                        "quem refuta e corrige é o ckbot que acompanha a PR.")
         if issue_number:
             self.gh.comment(repo, issue_number, f"{who} · {again}revisando a PR #{number}. Os achados saem na PR.")
         scope = ("Revise o diff inteiro." if not previous_sha
@@ -666,7 +682,7 @@ class Bot:
             f"Você é o ckbot revisor. Revise a PR {repo}#{number} com a skill "
             f"`{config.harness(self.data, repo, 'review')}`. Só revise: não corrija nada, não refute, "
             "não faça commit, merge nem deploy, e não comente na PR você mesmo (o ckbot posta cada "
-            "achado separado, no arquivo e na linha; quem refuta e corrige é o ckbot da issue). "
+            "achado separado, no arquivo e na linha; quem refuta e corrige é o ckbot que acompanha a PR). "
             f"Workspace: {cwd} (head {head['sha']}). {scope} "
             "Termine a resposta com TODOS os achados neste JSON, um item por achado:\n"
             '{"achados": [{"severidade": "alta|media|baixa", "arquivo": "<caminho no repo>", '
