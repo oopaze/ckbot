@@ -153,7 +153,8 @@ def cmd_doctor(args) -> int:
     if mode == "nenhum":
         print("--  Claude: desligado")
     else:
-        line(bool(shutil.which("claude")), "Claude: comando `claude` instalado")
+        binary = engines.claude_binary(data)
+        line(bool(binary), f"Claude: comando `claude` instalado ({binary or 'curl -fsSL https://claude.ai/install.sh | bash'})")
         key = "claude_token" if mode == "assinatura" else "anthropic_api_key"
         line(bool(vault.get(key)), f"Claude: {mode} configurada ({vault.mask(vault.get(key))})")
         if mode == "assinatura":

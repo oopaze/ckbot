@@ -145,6 +145,17 @@ class Claude:
         return payload.get("session_id") or session, text
 
 
+def claude_binary(data: dict) -> str | None:
+    """Caminho do `claude`: o do config, o do PATH ou o do instalador oficial (~/.local/bin),
+    que fica fora do PATH do systemd."""
+    import shutil
+    from pathlib import Path
+
+    candidates = [data["claude"].get("binario"), shutil.which("claude"),
+                  str(Path.home() / ".local" / "bin" / "claude")]
+    return next((c for c in candidates if c and Path(c).exists()), None)
+
+
 def build(data: dict, vault) -> dict:
     """Motores configurados: {"opencode": OpenCode, "claude": Claude}."""
     engines = {}
@@ -153,5 +164,6 @@ def build(data: dict, vault) -> dict:
     cl = data["claude"]
     if cl.get("modo") in ("assinatura", "api"):
         token = vault.get("claude_token" if cl["modo"] == "assinatura" else "anthropic_api_key")
-        engines["claude"] = Claude(cl["modo"], token, cl.get("argumentos"))
+        engines["claude"] = Claude(cl["modo"], token, cl.get("argumentos"),
+                                   binary=claude_binary(data) or "claude")
     return engines
