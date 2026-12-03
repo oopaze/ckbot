@@ -81,6 +81,11 @@ class FakeGitHub:
                 "head": item.get("head", {"ref": "x", "sha": "headsha", "repo": {"full_name": repo}}),
                 "base": {"ref": "main"}}
 
+    threads = []
+
+    def review_threads(self, repo, number):
+        return self.threads
+
     merged_prs, closed = [], []
 
     def merged_pr_for_issue(self, repo, number):
@@ -96,7 +101,7 @@ class FakeGitHub:
         if path == "fora/do/diff.py":
             raise RuntimeError("HTTP 422")
         self.inline = getattr(self, "inline", []) + [(path, line, body)]
-        return {"id": 900 + len(self.inline), "html_url": f"https://x/{path}#{line}"}
+        return {"id": 899 + len(self.inline), "html_url": f"https://x/{path}#{line}"}
 
 
 class FakeEngine:
@@ -497,9 +502,12 @@ class BotTest(unittest.TestCase):
               "head": {"ref": "x", "sha": "s", "repo": {"full_name": REPO}}}
         gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit"),
                                              labeled("ana", "ckbot:review")])
-        engine = FakeEngine([])
-        self.bot(gh, engine).tick()
-        self.assertEqual(engine.prompts, [])  # babysit ainda não roda review nesta task
+        engine = FakeEngine(['```json\n{"achados": []}\n```'])
+        bot = self.bot(gh, engine)
+        bot.tick()
+        self.assertEqual(len(engine.prompts), 1)  # o babysit fez o review
+        self.assertNotIn("ckbot:review", gh.removed)  # a label one-shot não foi processada
+        self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "limpo")
 
     def test_review_roda_na_worktree_da_pr(self):
         pr = {"number": 12, "title": "PR", "labels": ["ckbot:review"], "pull_request": {},
@@ -511,6 +519,36 @@ class BotTest(unittest.TestCase):
             bot.tick()
         wt.assert_called_once()
         self.assertEqual(engine.cwds, ["/tmp/pr-wt"])
+
+    def test_babysit_faz_review_e_guarda_achados(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = [{"id": "PRRT_1", "isResolved": False, "comments": {"nodes": [
+            {"databaseId": 900, "body": "🤖 achado", "path": "a.py", "line": 3,
+             "author": {"login": "ana"}, "createdAt": "2026-12-03T12:00:00Z"}]}}]
+        engine = FakeEngine(['```json\n{"achados": [{"severidade": "alta", "arquivo": "a.py", '
+                             '"linha": 3, "titulo": "x", "detalhe": "y"}]}\n```'])
+        bot = self.bot(gh, engine)
+        with mock.patch("ckbot.step.ensure_pr_worktree", return_value=("/tmp/pr-wt", "ckbot/pr-12")):
+            bot.tick()
+        state = bot.store.pull_request(REPO, 12)
+        self.assertTrue(state["ativa"])
+        self.assertEqual(state["fase"], "corrigindo")
+        self.assertEqual(state["reviewed_sha"], "headsha")
+        self.assertEqual(state["achados"][0]["thread_id"], "PRRT_1")
+        self.assertEqual(state["achados"][0]["origem"], "ckbot")
+
+    def test_babysit_sem_achados_fica_limpo(self):
+        pr = {"number": 12, "title": "PR", "labels": ["ckbot:babysit"], "pull_request": {},
+              "user": {"login": "ana"}, "head": {"ref": "x", "sha": "headsha", "repo": {"full_name": REPO}}}
+        gh = FakeGitHub(issues=[pr], events=[labeled("ana", "ckbot:babysit")])
+        gh.threads = []
+        engine = FakeEngine(['```json\n{"achados": []}\n```'])
+        bot = self.bot(gh, engine)
+        with mock.patch("ckbot.step.ensure_pr_worktree", return_value=("/tmp/pr-wt", "ckbot/pr-12")):
+            bot.tick()
+        self.assertEqual(bot.store.pull_request(REPO, 12)["fase"], "limpo")
 
     def test_dev_pede_review_e_revisor_nao(self):
         pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
