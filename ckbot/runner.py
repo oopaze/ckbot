@@ -490,14 +490,17 @@ class Bot:
         if not self.owner_labeled(repo, number, label, "review"):
             return
         cfg = config.repo(self.data, repo)
-        name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)
+        name, model = step.pick_model(self.data, {"modelos": {}, "esforcos": self.data.get("esforcos", {})},
+                                      "review", self.engines)
         engine, spec = self.engines[model["motor"]], model_spec(name, model)
         last = self.store.last_event(repo, number, ("review_inicio", "review"))
         fell = bool(last and last[0] == "review_inicio")
         # Review de novo na mesma PR: retoma a sessão do último review que terminou (mesmo modelo),
         # que já leu a PR e só olha o que mudou. A sessão continua separada da issue: review cru.
         prev = self.store.last_log(repo, number, "review") or {}
-        reuse = bool(prev.get("sessao")) and prev.get("motor") == model["motor"] and prev.get("modelo") == name
+        # no OpenCode modelo e effort ficam presos à sessão: mudou um dos dois, sessão nova
+        reuse = (bool(prev.get("sessao")) and prev.get("motor") == model["motor"] and prev.get("modelo") == name
+                 and prev.get("esforco") == model.get("esforco"))
         session = prev["sessao"] if reuse else engine.start(f"{repo}#{number} review", cfg["caminho"], spec)
         sha = self.gh.pr(repo, number)["head"]["sha"]
         log.info("%s#%s: review com %s (sessão %s%s)", repo, number, name, session, ", retomada" if reuse else "")
@@ -558,7 +561,7 @@ class Bot:
         self.gh.remove_label(repo, number, label)  # recolocar a label roda de novo
         self.store.log(repo, number, "review", None, {"fase": "review", "modelo": name, "motor": model["motor"],
                                                        "sessao": session, "cwd": cfg["caminho"],
-                                                       "sha": sha, "achados": findings})
+                                                       "sha": sha, "esforco": model.get("esforco"), "achados": findings})
         if issue_number:
             self.gh.comment(repo, issue_number, f"{who} · review da PR #{number} terminou; o relatório está na PR.")
         log.info("%s#%s: review respondido na PR (sessão %s, %s)", repo, number, session, model["motor"])

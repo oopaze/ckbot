@@ -66,6 +66,7 @@ DEFAULT = {
     "reserva": {"review": 0, "issue": 0},  # vagas do paralelo sempre guardadas para cada tipo
     "repos": {},
     "modelos": DEFAULT_MODELS,
+    "esforcos": {"review": "high"},  # effort por fase acima do padrão do modelo (o pedido na issue vence)
     "plugins": {"dev-powers": {"origem": "git", "alvo": "oopaze/dev-powers"}},
     "harness": DEFAULT_HARNESS,
 }
