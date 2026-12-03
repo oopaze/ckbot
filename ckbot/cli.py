@@ -256,7 +256,7 @@ def bot_labels(cfg: dict) -> list[tuple[str, str, str]]:
     """Labels que o ckbot usa num repositório: (nome, cor, descrição)."""
     return [
         (cfg.get("label", "ckbot"), "5319e7", "Liga o ckbot nesta issue (só o dono)"),
-        (cfg.get("review_label", "ckbot:review"), "1d76db", "ckbot revisa esta PR (só o dono)"),
+        (cfg.get("review_label", "ckbot:review"), "1d76db", "ckbot revisa esta PR (dono ou dev)"),
         ("ckbot:aguardando", "fbca04", "ckbot esperando resposta"),
     ] + [(f"ckbot:{phase}", "c5def5", f"ckbot na fase {phase}") for phase in config.PHASES]
 

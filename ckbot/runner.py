@@ -13,6 +13,7 @@ from .github import BOT_MARK
 log = logging.getLogger("ckbot")
 
 ONLY_OWNER = "Só quem tem cargo **dono** liga o ckbot. Tirei a label `{label}`."
+ONLY_REVIEWERS = "Só quem tem cargo **dono** ou **dev** pede review ao ckbot. Tirei a label `{label}`."
 LOOKING = "**ckbot** · vi a label e já estou olhando (fase `{fase}`). Respondo aqui quando terminar."
 PHASE_ORDER = list(config.PHASES)
 DOING = {
@@ -150,11 +151,12 @@ class Bot:
             self.dispatch(("review", repo, item["number"]), self.handle_review, repo, item, review_label)
 
     # Trava das labels
-    def owner_labeled(self, repo: str, number: int, label: str) -> bool:
-        allowed, who = access.label_allowed(self.data, repo, self.gh.events(repo, number), label)
+    def owner_labeled(self, repo: str, number: int, label: str, action: str = "label") -> bool:
+        allowed, who = access.label_allowed(self.data, repo, self.gh.events(repo, number), label, action)
         if not allowed:
             self.gh.remove_label(repo, number, label)
-            self.gh.comment(repo, number, ONLY_OWNER.format(label=label))
+            text = ONLY_REVIEWERS if action == "review" else ONLY_OWNER
+            self.gh.comment(repo, number, text.format(label=label))
             self.store.log(repo, number, "label_recusada", who, {"label": label})
         return allowed
 
@@ -292,7 +294,7 @@ class Bot:
     # Review por label
     def handle_review(self, repo: str, item: dict, label: str) -> None:
         number = item["number"]
-        if not self.owner_labeled(repo, number, label):
+        if not self.owner_labeled(repo, number, label, "review"):
             return
         cfg = config.repo(self.data, repo)
         name, model = step.pick_model(self.data, {"modelos": {}}, "review", self.engines)

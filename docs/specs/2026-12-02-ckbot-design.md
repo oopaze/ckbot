@@ -23,7 +23,7 @@ só anda quando chega a resposta de quem tem cargo.
 4. **Cargos:** dono, dev, revisor; sem cargo = o bot trata só como contexto.
 5. **Ativação por label, só do dono:** a label de ativação (padrão `ckbot`) liga o bot em
    qualquer issue, de qualquer autor, desde que quem colocou a label tenha cargo dono.
-6. **Review por label, só do dono:** a label de review (padrão `ckbot:review`) numa PR (ou numa
+6. **Review por label, do dono ou de um dev:** a label de review (padrão `ckbot:review`) numa PR (ou numa
    issue com PR ligada) roda a skill `revisar-pr` do dev-powers e posta os achados na PR.
    **Todo achado de review é confrontado com a skill `refutar-achados`** antes de virar código:
    vale para o review da label, para o review final da execução e para achado de bot ou de
@@ -103,19 +103,20 @@ Bug pula mock e vai de triagem para `dev-triagem-de-bug`; padrão conhecido usa
 | Label | Quem pode | Efeito |
 |---|---|---|
 | `ckbot` | dono | Liga o bot na issue. Tirar pausa; recolocar retoma de onde parou |
-| `ckbot:review` | dono | Na PR (ou na issue com PR ligada): roda `revisar-pr`, posta os achados com severidade e, em seguida, passa cada um pelo `refutar-achados` (corrige o real, refuta o resto com evidência) |
+| `ckbot:review` | dono ou dev | Na PR (ou na issue com PR ligada): roda `revisar-pr`, posta os achados com severidade e, em seguida, passa cada um pelo `refutar-achados` (corrige o real, refuta o resto com evidência) |
 | `ckbot:*` de fase | só o bot | Estado da issue |
 
 O GitHub não deixa restringir quem coloca label, então a trava é do bot: ele confere no
 histórico de eventos (`GET /repos/{o}/{r}/issues/{n}/events`, evento `labeled`, campo `actor`)
-quem colocou. Se não foi um dono, tira a label e comenta "só o dono ativa o bot".
+quem colocou. Se não tem o cargo certo (dono para ativar; dono ou dev para review), tira a label
+e comenta. Merge: o ckbot não faz, de ninguém.
 
 ## Cargos
 
 | Cargo | Responde o brainstorm | Aprova Gate 1 e Gate 2 | Troca modelo | Coloca labels do bot |
 |---|---|---|---|---|
 | dono | sim | sim | sim | sim |
-| dev | sim | sim | sim | não |
+| dev | sim | sim | sim | só `ckbot:review` |
 | revisor | sim | não | não | não |
 | sem cargo | contexto | não | não | não (o bot remove) |
 

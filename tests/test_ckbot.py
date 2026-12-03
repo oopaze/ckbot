@@ -374,6 +374,17 @@ class BotTest(unittest.TestCase):
         self.assertIn("refutar-achados", prompt)
         self.assertIn("ckbot:review", gh.removed)
 
+    def test_dev_pede_review_e_revisor_nao(self):
+        pr = {"number": 9, "title": "PR", "labels": ["ckbot:review"], "pull_request": {}}
+        engine = FakeEngine(["ok"])
+        self.bot(FakeGitHub(issues=[pr], events=[labeled("bia", "ckbot:review")]), engine).tick()
+        self.assertEqual(len(engine.prompts), 1)
+        self.assertIn("Não faça merge", engine.prompts[0][0])
+        gh = FakeGitHub(issues=[pr], events=[labeled("caio", "ckbot:review")])
+        self.bot(gh, engine).tick()
+        self.assertEqual(len(engine.prompts), 1)
+        self.assertIn("dono** ou **dev", gh.posted[0])
+
 
 class LabelsTest(unittest.TestCase):
     def test_labels_do_repo_seguem_a_config(self):

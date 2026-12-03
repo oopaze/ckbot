@@ -1,4 +1,4 @@
-"""Quem pode o quê: cargos e a trava das labels do bot (só o dono ativa)."""
+"""Quem pode o quê: cargos e a trava das labels do bot (só o dono ativa; dono e dev pedem review)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from . import config
 
 # O que cada cargo pode fazer na issue (spec, seção "Cargos").
 CAN = {
-    "dono": {"responder", "aprovar", "trocar_modelo", "label"},
-    "dev": {"responder", "aprovar", "trocar_modelo"},
+    "dono": {"responder", "aprovar", "trocar_modelo", "label", "review"},
+    "dev": {"responder", "aprovar", "trocar_modelo", "review"},
     "revisor": {"responder"},
 }
 
@@ -30,7 +30,8 @@ def last_labeler(events: list[dict], label: str) -> str | None:
     return who
 
 
-def label_allowed(data: dict, repo: str, events: list[dict], label: str) -> tuple[bool, str | None]:
-    """(vale?, quem colocou). Vale só se quem colocou a label por último é dono."""
+def label_allowed(data: dict, repo: str, events: list[dict], label: str,
+                  action: str = "label") -> tuple[bool, str | None]:
+    """(vale?, quem colocou). Vale se quem colocou a label por último pode `action`."""
     who = last_labeler(events, label)
-    return (who is not None and can(data, repo, who, "label")), who
+    return (who is not None and can(data, repo, who, action)), who
