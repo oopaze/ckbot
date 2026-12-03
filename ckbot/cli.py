@@ -495,7 +495,7 @@ def resume_hint(data: dict, row: dict) -> str:
 def cmd_sessoes(args) -> None:
     """Sessões de modelo de cada passo, para retomar à mão: `ckbot sessoes dono/repo#7`."""
     data, store = config.load(), Store()
-    query, params = "select * from log where evento in ('passo', 'review')", []
+    query, params = "select * from log where evento in ('passo', 'review', 'babysit_fix')", []
     if args.alvo:
         repo, _, number = args.alvo.rpartition("#")
         if repo:
@@ -548,6 +548,14 @@ def cmd_status(args) -> None:
         state = f"revisando desde {when}" if row["evento"] == "review_inicio" else f"revisado em {when}"
         extra = f"  sessão={info['sessao']}" if info.get("sessao") else ""
         print(f"  {row['repo']}#{row['number']}  {state}  modelo={info.get('modelo')}{extra}")
+    print("PRs em babysit")
+    prs = store.active_pull_requests()
+    if not prs:
+        print("  nenhuma")
+    for pr in prs:
+        print(f"  {pr['repo']}#{pr['number']}  fase={pr['fase']}  head={pr.get('head_sha') or '-'}  "
+              f"review={pr.get('reviewed_sha') or '-'}  rodada={pr.get('rodadas', 0)}  "
+              f"pendentes={sum(1 for f in pr.get('achados') or [] if f.get('status') == 'pendente')}")
 
 
 def cmd_comentarios(args) -> None:

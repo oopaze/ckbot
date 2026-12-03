@@ -396,6 +396,16 @@ class Bot:
                 return
             if babysit.pending(state["achados"]):
                 self.run_fixer(repo, number, cfg, state, pr)
+                return
+        if state["fase"] in ("limpo", "aguardando_humano"):
+            threads = self.gh.review_threads(repo, number)
+            state["achados"] = babysit.merge_threads(state["achados"], threads)
+            if babysit.pending(state["achados"]):
+                state["fase"] = "corrigindo"
+            else:
+                state["fase"] = "aguardando_humano" if any(
+                    f.get("status") == "nota" for f in state["achados"]) else "limpo"
+            self.store.save_pull_request(state)
 
     def run_fixer(self, repo: str, number: int, cfg: dict, state: dict, pr: dict) -> None:
         head = pr["head"]
@@ -418,7 +428,7 @@ class Bot:
         trailer = f"Ckbot: ck-babysitter · sessão {session} · {name}\nPedido-por: @{requester or '?'}"
         prompt = babysit.build_fixer_prompt(state, requester or "?", repo, cwd, branch, trailer)
         self.store.log(repo, number, "babysit_fix", None,
-                       {"fase": "corrigindo", "modelo": name, "sessao": session})
+                       {"fase": "corrigindo", "modelo": name, "motor": model["motor"], "sessao": session})
         try:
             session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} babysit", fresh=fresh)
         except EngineError as error:
