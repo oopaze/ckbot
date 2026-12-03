@@ -317,7 +317,10 @@ def cmd_segredo(args) -> None:
     if args.acao == "set":
         if args.nome not in SECRETS:
             sys.exit(f"segredo deve ser um de: {', '.join(SECRETS)}")
-        value = sys.stdin.readline().strip()
+        if sys.stdin.isatty():  # no terminal: pergunta e esconde o que é colado
+            value = getpass.getpass(f"Cole o valor de {args.nome} e aperte Enter (não aparece): ").strip()
+        else:  # via pipe (agente, script)
+            value = sys.stdin.readline().strip()
         if not value:
             sys.exit("valor vazio no stdin; nada gravado")
         vault.put(args.nome, value)
