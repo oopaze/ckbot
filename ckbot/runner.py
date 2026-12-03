@@ -384,6 +384,67 @@ class Bot:
             self.store.save_pull_request(state)
             self.store.log(repo, number, "babysit_review", None,
                            {"fase": state["fase"], "achados": len(state["achados"])})
+            return
+        state = self.store.pull_request(repo, number)
+        if state["fase"] == "corrigindo":
+            if int(state.get("rodadas", 0)) >= babysit.MAX_RODADAS:
+                state["fase"] = "bloqueado"
+                self.store.save_pull_request(state)
+                self.gh.comment(repo, number, f"{tag('ck-watchdog')} · o babysit bateu "
+                                f"{babysit.MAX_RODADAS} rodadas sem limpar; paro aqui até um push "
+                                "humano, uma resposta ou a label ser recolocada.")
+                return
+            if babysit.pending(state["achados"]):
+                self.run_fixer(repo, number, cfg, state, pr)
+
+    def run_fixer(self, repo: str, number: int, cfg: dict, state: dict, pr: dict) -> None:
+        head = pr["head"]
+        with self.git_lock:
+            cwd, branch = step.ensure_pr_worktree(cfg, number, head["ref"], head["sha"])
+            requester = state.get("autor")
+            if requester:
+                step.set_author(cwd, *self.author(requester))
+        name, model = step.pick_model(self.data, {"modelos": {}}, "execucao", self.engines)
+        engine, spec = self.engines[model["motor"]], model_spec(name, model)
+        if state.get("modelo") and state["modelo"] != name:
+            state["sessao"] = None
+        fresh = not state.get("sessao")
+        session = state.get("sessao")
+        if fresh:
+            session = engine.start(f"{repo}#{number} babysit", cwd, spec)
+            state["sessao"] = session
+            state["modelo"] = name
+            self.store.save_pull_request(state)
+        trailer = f"Ckbot: ck-babysitter · sessão {session} · {name}\nPedido-por: @{requester or '?'}"
+        prompt = babysit.build_fixer_prompt(state, requester or "?", repo, cwd, branch, trailer)
+        self.store.log(repo, number, "babysit_fix", None,
+                       {"fase": "corrigindo", "modelo": name, "sessao": session})
+        try:
+            session, reply = engine.run(prompt, spec, cwd, session, f"{repo}#{number} babysit", fresh=fresh)
+        except EngineError as error:
+            state["falhas"] = int(state.get("falhas", 0)) + 1
+            state["fase"] = "aguardando_humano"
+            self.store.save_pull_request(state)
+            self.store.log(repo, number, "babysit_erro", None, {"erro": str(error), "fase": "corrigindo"})
+            self.gh.comment(repo, number, f"{tag('ck-babysitter')} · o fixer falhou nesta rodada:\n\n```\n{error}\n```")
+            return
+        state["sessao"] = session
+        state["rodadas"] = int(state.get("rodadas", 0)) + 1
+        pr = self.gh.pr(repo, number)
+        state["head_sha"] = pr["head"]["sha"]
+        state["achados"] = babysit.merge_threads(state["achados"], self.gh.review_threads(repo, number))
+        if pr["head"]["sha"] != state.get("reviewed_sha"):
+            state["fase"] = "revisando"
+        elif babysit.pending(state["achados"]):
+            state["fase"] = "bloqueado" if state["rodadas"] >= babysit.MAX_RODADAS else "corrigindo"
+        elif any(f.get("status") == "nota" for f in state["achados"]):
+            state["fase"] = "aguardando_humano"
+        else:
+            state["fase"] = "limpo"
+        self.store.save_pull_request(state)
+        self.store.log(repo, number, "babysit_fix_fim", None,
+                       {"fase": state["fase"], "rodadas": state["rodadas"], "sessao": session})
+        self.gh.comment(repo, number, f"{tag('ck-babysitter', session, name)} · rodada de correção\n\n{reply}")
 
     def review_pending(self, repo: str, pr: int) -> bool:
         """Review da PR na fila (label ainda lá) ou rodando."""
